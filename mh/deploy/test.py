@@ -4,6 +4,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from . import migrate
@@ -115,18 +116,143 @@ class Migrate(unittest.TestCase):
         old = machine(self.root / "old")
         bundle = self.root / "bundle"
         migrate.export(bundle, **self.kw(*old))
+        rel = ".claude/projects/p/s.jsonl"
+        source = bundle / "home" / rel
         new = self.root / "new/home"
-        (new / ".claude/projects/p").mkdir(parents=True)
-        (new / ".claude/projects/p/s.jsonl").write_text("different\n")
-        with self.assertRaises(SystemExit) as e:
-            migrate.import_(bundle, home=new, data=new / "d", config=new / "c", log=io.StringIO())
-        self.assertIn("s.jsonl", str(e.exception))
+        target = new / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"[]\n")      # 和包里一样长，但内容不同
+        source_mtime = source.stat().st_mtime_ns
+        os.utime(target, ns=(source_mtime, source_mtime))
+        self.assertEqual(target.stat().st_size, source.stat().st_size)
+        self.assertEqual(target.stat().st_mtime_ns, source_mtime)
+        kw = dict(home=new, data=new / "d", config=new / "c", log=io.StringIO())
+
+        with self.assertRaisesRegex(SystemExit, "s.jsonl"):
+            migrate.import_(bundle, **kw)
+        self.assertEqual(target.read_bytes(), b"[]\n")
+        self.assertFalse((new / "d").exists())     # 先查完冲突，不动任何目标
+        self.assertFalse(list(target.parent.glob("s.jsonl.before-import-*")))
+
+        from unittest.mock import patch
+        with patch.object(migrate, "datetime") as clock:
+            clock.now.return_value = datetime(2000, 1, 1)
+            migrate.import_(bundle, force=True, **kw)
+            self.assertEqual(target.read_bytes(), b"{}\n")
+            backup = target.with_name("s.jsonl.before-import-20000101-000000")
+            self.assertEqual(backup.read_bytes(), b"[]\n")
+
+            target.write_bytes(b"42\n")
+            migrate.import_(bundle, force=True, **kw)
+            self.assertEqual(target.read_bytes(), b"{}\n")
+            self.assertEqual(backup.read_bytes(), b"[]\n")
+            self.assertEqual(target.with_name(backup.name + "-2").read_bytes(), b"42\n")
+
+    def test_identical_files_stay_even_with_different_mtimes(self):
+        old = machine(self.root / "old")
+        bundle = self.root / "bundle"
+        migrate.export(bundle, **self.kw(*old))
+        new = self.root / "new/home"
+        rel = ".claude/projects/p/s.jsonl"
+        files = [(bundle / "config/a.key", new / "c/a.key"), (bundle / "home" / rel, new / rel)]
+        before = {}
+        for source, target in files:
+            target.parent.mkdir(parents=True)
+            target.write_bytes(source.read_bytes())
+            os.utime(target, (1, 1))
+            target.chmod(0o600)
+            self.assertNotEqual(target.stat().st_mtime_ns, source.stat().st_mtime_ns)
+            before[target] = target.stat()
+        kw = dict(home=new, data=new / "d", config=new / "c", log=io.StringIO())
+
+        migrate.import_(bundle, **kw)
+        for source, target in files:
+            with self.subTest(target=target.name):
+                self.assertEqual(target.read_bytes(), source.read_bytes())
+                self.assertEqual(target.stat().st_mtime_ns, before[target].st_mtime_ns)
+                self.assertEqual(target.stat().st_mode, before[target].st_mode)
+                self.assertFalse(list(target.parent.glob(f"{target.name}.before-import-*")))
+        self.assertEqual(migrate.counts(new / "d/engram.db"), {"t": 5})
+        self.assertTrue((new / "c/instance.toml").is_file())
+
+    def test_linked_targets_are_followed(self):
+        """目标机器用软链接把原文目录、配置放在别处：跟过去合并，链接和那边原有的文件都在（公开 PR #4 审查，2026-12-01）。"""
+        old = machine(self.root / "old")
+        bundle = self.root / "bundle"
+        migrate.export(bundle, **self.kw(*old))
+        new = self.root / "new/home"
+        elsewhere = self.root / "elsewhere"
+        (elsewhere / "projects").mkdir(parents=True)
+        (elsewhere / "projects/mine.jsonl").write_text("mine")
+        (elsewhere / "instance.toml").write_bytes((bundle / "config/instance.toml").read_bytes())
+        (new / ".claude").mkdir(parents=True)
+        (new / "c").mkdir()
+        links = [(new / ".claude/projects", elsewhere / "projects"), (new / "c/instance.toml", elsewhere / "instance.toml")]
+        for link, target in links:
+            link.symlink_to(target)
+
+        migrate.import_(bundle, home=new, data=new / "d", config=new / "c", log=io.StringIO())
+        for link, target in links:
+            self.assertEqual(os.readlink(link), str(target))
+        self.assertEqual((new / ".claude/projects/p/s.jsonl").read_bytes(), b"{}\n")
+        self.assertEqual((new / ".claude/projects/mine.jsonl").read_text(), "mine")
+        self.assertFalse(list(self.root.rglob("*.before-import-*")))
+
+    def test_nested_link_conflict_backs_up_link(self):
+        old = machine(self.root / "old")
+        bundle = self.root / "bundle"
+        rel = ".claude/projects/p/s.jsonl"
+        (old[0] / rel).unlink()
+        (old[0] / rel).symlink_to("source.jsonl")
+        migrate.export(bundle, **self.kw(*old))
+        new = self.root / "new/home"
+        target = new / rel
+        target.parent.mkdir(parents=True)
+        target.symlink_to("unrelated.jsonl")
+        kw = dict(home=new, data=new / "d", config=new / "c", log=io.StringIO())
+
+        with self.assertRaisesRegex(SystemExit, "s.jsonl"):
+            migrate.import_(bundle, **kw)
+        self.assertEqual(os.readlink(target), "unrelated.jsonl")
+
+        migrate.import_(bundle, force=True, **kw)
+        self.assertEqual(os.readlink(target), "source.jsonl")
+        backup, = target.parent.glob("s.jsonl.before-import-*")
+        self.assertEqual(os.readlink(backup), "unrelated.jsonl")
 
     def test_real_sources(self):
         """来源模块的目录都在家目录下（数据目录里的随隔离 home 留下）。"""
         home = Path.home()
         for r in migrate.source_roots():
             self.assertTrue(r.is_relative_to(home))
+
+    def test_agy_originals(self):
+        """agy 只带 observe 读的三样，令牌、bin/、设置留在原机器；summaries 库按 backup 拷成单文件。"""
+        home = self.root / "home"
+        roots = migrate.source_roots(home=Path.home(), data=self.root / "d")
+        agy = [r for r in roots if ".gemini" in r.parts]
+        self.assertTrue(agy)
+        self.assertEqual({r.name for r in agy}, {"brain", "conversations", "conversation_summaries.db"})
+        src = home / ".gemini/antigravity-cli"
+        (src / "brain/x").mkdir(parents=True)
+        (src / "brain/x/t.jsonl").write_text("{}\n")
+        (src / "antigravity-oauth-token").write_text("secret")
+        conn = sqlite3.connect(src / "conversation_summaries.db")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE s(a)")
+        conn.execute("INSERT INTO s VALUES (1)")
+        conn.commit()
+        data, config = self.root / "d", self.root / "c"
+        data.mkdir()
+        m = migrate.export(self.root / "b", home=home, data=data, config=config,
+                           roots=[src / "brain", src / "conversation_summaries.db"], log=io.StringIO())
+        conn.close()
+        out = self.root / "b/home/.gemini/antigravity-cli"
+        self.assertTrue((out / "brain/x/t.jsonl").exists())
+        self.assertFalse((out / "antigravity-oauth-token").exists())
+        self.assertFalse((out / "conversation_summaries.db-wal").exists())
+        self.assertEqual(sqlite3.connect(out / "conversation_summaries.db").execute("SELECT a FROM s").fetchall(), [(1,)])
+        self.assertIn(".gemini/antigravity-cli/brain", m["originals"])
 
 
 class Install(unittest.TestCase):
@@ -210,10 +336,31 @@ class Install(unittest.TestCase):
         s.do()
         self.assertEqual(self.install.data_step(db).state, self.install.OK)
 
+    def test_fresh_apply_replans_dependent_services(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        ins, events = self.install, []
+
+        def build(_source, _pip_index, services, fresh):
+            self.assertTrue(services and fresh)
+            db_ready = "data" in events
+            def service(name):
+                return ins.Step(name, ins.OK if name in events else ins.TODO if db_ready else ins.HUMAN,
+                                "fixture", lambda: events.append(name))
+            return [ins.Step("数据", ins.OK if db_ready else ins.TODO, "fixture", lambda: events.append("data")),
+                    service("服务 fixture"), service("MCP 服务")]
+
+        with patch.object(ins, "server_steps", side_effect=build), contextlib.redirect_stdout(io.StringIO()):
+            ins.main(["server", "--fresh", "--services", "--no-verify"])
+            self.assertEqual(events, [])
+            ins.main(["server", "--fresh", "--services", "--apply", "--no-verify"])
+        self.assertEqual(events, ["data", "服务 fixture", "MCP 服务"])
+
     def test_test_modules(self):
         mods = self.install.test_modules()
         self.assertIn("mh.deploy.test", mods)
-        self.assertIn("mh.rhythm.quota_test", mods)
+        self.assertIn("mh.rhythm.self.hosts.codex_test", mods)        # *_test.py 也认；挑公开包里也有的
 
     def test_forward_step(self):
         path = self.root / "forward.toml"
@@ -264,6 +411,20 @@ class Push(unittest.TestCase):
         self.assertEqual(cmds[1][-2:], [f"{home}/.claude/projects/", "server:.claude/projects/"])
         self.assertNotIn("--delete", cmds[1])                         # 服务机上别的文件不碰
         self.assertEqual(push.commands("server", [], home=home), [])
+
+    def test_commands_file_root(self):
+        """单独点名的库文件（agy 的 summaries）连同 -wal 推到同一个目录。"""
+        from . import push
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            a = home / ".gemini/antigravity-cli"
+            (a / "brain").mkdir(parents=True)
+            (a / "conversation_summaries.db").write_text("x")
+            (a / "conversation_summaries.db-wal").write_text("w")
+            cmds = push.commands("server", [a / "brain", a / "conversation_summaries.db"], home=home)
+        self.assertTrue(cmds[0][-1].endswith("mkdir -p .gemini/antigravity-cli/brain .gemini/antigravity-cli"))
+        self.assertEqual(cmds[2][-3:], [str(a / "conversation_summaries.db"), str(a / "conversation_summaries.db-wal"),
+                                        "server:.gemini/antigravity-cli/"])
 
 
 if __name__ == "__main__":

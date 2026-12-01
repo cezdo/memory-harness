@@ -1,17 +1,34 @@
-"""shiori / 栞（用户 2026-11-13 定名；词典“shiori / 栞；夹栞”）：“我”在会话里夹的一枚栞。
+"""shiori / 栞（用户 2026-11-13 定名；2026-11-29 与精读解耦、分两类）：“我”在对话里顺手夹的一枚书签。
 
-- 标记就是调用本身：MCP 工具 `shiori` 的调用留在宿主的会话日志里（正本），采集照常把工具名收进 turn_text.tools；
-  不另写库、不另写文件（11-12 内存形态：没有可供便签入住的中间存储层）。
-- observe 的消费：预览把夹了栞的那一轮所在的组程序定成精读（preview.parse），不封窗、不插队，会话告一段落时照常预览。
-- 未落库（pending）：夹了栞、还没产出陈述的轮次，供手记近况派生“未落库”一节（Synapse push 的 status）；
-  出了陈述就自然不列，没有要清的东西。理由（why）从会话日志那几行里取（派生，不存）。
+- 重要与精读分开（用户 2026-11-29）：精读是 observe 写入 SSD 时的采样粒度，归预览自己判；shiori 不再强绑精读。
+- 两种意图（kind）：
+  - important（默认）：眼下要紧的定论、纠正或待办，作为 RAM 级的手边备忘在当前工作区手记里保留 DAYS（7）天；
+    会话形成话题后自动附上句柄（L:T），过了热窗口自然退回 SSD。
+  - wonder：聊到这里冒出好奇或没想完的疑问，眼下不打岔展开，不占白天手记首屏，留给独处醒来（self）时放进“此刻”追问；
+    独处醒过一次即自然翻篇。
+- 记录追加到数据目录 shiori.jsonl（time, kind, why, source, session, cwd, workspace）；近 DAYS 天内旧式未写进 shiori.jsonl
+  的会话日志夹栞（turn_text.tools）照旧兼容读取为 important。
 """
+from datetime import datetime, timedelta, timezone
 import json
 import re
 from pathlib import Path
 
+from ..store import HOME
+
 NAME = "shiori"
+LOG = HOME / "shiori.jsonl"
+DAYS = 7
+KINDS = ("important", "wonder")
 WHY = re.compile(r'"why"\s*:\s*("(?:[^"\\]|\\.)*")')
+
+
+def check(kind=None):
+    """→ 'important' | 'wonder'；默认 'important'。"""
+    k = "important" if kind in (None, "") else str(kind)
+    if k not in KINDS:
+        raise ValueError(f"kind 是 {' | '.join(KINDS)}（默认 important）")
+    return k
 
 
 def marked(tools):
@@ -36,7 +53,7 @@ def why(file, address):
                 if i > lines[1]:
                     break
                 if i >= lines[0] and NAME in line:
-                    out += [json.loads(m) for m in WHY.findall(line) if _ok(m)]     # Claude 的 input、codex 的 arguments 都是对象，原样可读
+                    out += [json.loads(m) for m in WHY.findall(line) if _ok(m)]
     except OSError:
         return ""
     return next((w for w in out if w.strip()), "")
@@ -50,37 +67,168 @@ def _ok(s):
         return False
 
 
-def pending(conn, workspace=None):
-    """夹了栞、还没产出陈述的轮次 → [{source, session, ordinal, started, user, why, file}]，按时间先后。
-    workspace 给了就只看这个工作区的会话。关掉观察的会话不列（它们不会落库，列了也清不掉）。"""
+def _parse_ts(s):
+    if not s or not s[:1].isdigit():
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def record(reason, kind=None, *, session="", host="", cwd="", log=None, now=None):
+    """记下一枚栞 → 给主会话的回执。"""
     from ..store import workspace as ws_of
-    from . import switch, unwatched
-    rows = conn.execute(
-        "SELECT d.occurrence, d.source, d.session, d.ordinal, d.address, o.started, x.user, x.tools, s.cwd, s.file "
-        "FROM turn_text x JOIN turn_detail d ON d.text=x.id JOIN occurrence o ON o.id=d.occurrence "
-        "JOIN session_detail s ON s.source=d.source AND s.session=d.session "
-        "WHERE x.tools LIKE ? ORDER BY o.started", (f"%{NAME}%",)).fetchall()
-    rows = [r for r in rows if marked(r["tools"]) and (workspace is None or ws_of(r["cwd"]) == workspace)]
-    if not rows:
+    k = check(kind)
+    text = " ".join(str(reason or "").split())
+    if not text:
+        raise ValueError("why 不能为空")
+    at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+    ws = ws_of(cwd) if cwd else ""
+    path = Path(log or LOG)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {"time": at, "kind": k, "why": text, "source": host or "", "session": session or "",
+           "cwd": cwd or "", "workspace": ws}
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    if k == "wonder":
+        return "夹好了：留给独处醒来时自己想。"
+    return f"夹好了：手边备忘（手记里保留 {DAYS} 天）。"
+
+
+def _read_log(log=None):
+    path = Path(log or LOG)
+    if not path.exists():
         return []
-    states = switch.states(conn)
-    off = {k for k, v in states.items() if v == "off"} | unwatched(conn, states, {(r["source"], r["session"]) for r in rows})
-    rows = [r for r in rows if (r["source"], r["session"]) not in off]
-    turns = [r["occurrence"] for r in rows]
-    events = {}
-    for eid, t in conn.execute(f"SELECT id, turn FROM event WHERE turn IN ({','.join('?' * len(turns))})", turns):
-        events[eid] = t
-    landed = set()
-    if events:
-        for (eid,) in conn.execute(
-                f"SELECT DISTINCT j.value FROM form_record f, json_each(f.refs, '$.event') j "
-                f"WHERE j.value IN ({','.join('?' * len(events))})", list(events)):
-            landed.add(events[eid])
     out = []
-    for r in rows:
-        if r["occurrence"] in landed:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(d, dict) and d.get("why"):
+                    out.append(d)
+    except OSError:
+        return []
+    return out
+
+
+def handle_of(conn, source, session):
+    """会话已经形成话题入口时给句柄（L3:T5 或 L?:T5），否则空串。"""
+    if conn is None or not source or not session:
+        return ""
+    try:
+        row = conn.execute("SELECT id FROM session_entry WHERE source=? AND session=? ORDER BY id DESC LIMIT 1",
+                           (source, session)).fetchone()
+        if not row:
+            return ""
+        eid = row[0]
+        att = conn.execute("SELECT line FROM attachment WHERE entry=? ORDER BY id DESC LIMIT 1", (eid,)).fetchone()
+        if att:
+            from ..form import line_heads
+            heads = line_heads(conn, att[0])
+            lid = heads[0] if heads else att[0]
+            return f"L{lid}:T{eid}"
+        return f"L?:T{eid}"
+    except Exception:
+        return ""
+
+
+def _off_sessions(conn, pairs):
+    if conn is None or not pairs:
+        return set()
+    try:
+        from . import switch, unwatched
+        states = switch.states(conn)
+        return {k for k, v in states.items() if v == "off"} | unwatched(conn, states, set(pairs))
+    except Exception:
+        return set()
+
+
+def recent(conn=None, workspace=None, *, days=DAYS, log=None, now=None):
+    """近 days 天内的手边备忘（kind='important'）→ [{time, source, session, workspace, why, handle}]，按时间先后。
+    兼容近 days 天内还没写进 shiori.jsonl 的旧式会话日志夹栞。关掉观察的会话不列。"""
+    from ..store import workspace as ws_of
+    from ..store.instance import unplugged
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    cutoff = now_utc - timedelta(days=days)
+    items = []
+    seen_sessions = set()
+    for d in _read_log(log):
+        if d.get("kind", "important") != "important":
             continue
-        address = json.loads(r["address"]) if r["address"] else {}
-        out.append({"source": r["source"], "session": r["session"], "ordinal": r["ordinal"], "started": r["started"],
-                    "user": r["user"], "why": why(r["file"], address), "file": r["file"]})
+        ts = _parse_ts(d.get("time", ""))
+        if not ts or ts < cutoff:
+            continue
+        cwd = d.get("cwd") or ""
+        if cwd and unplugged(cwd):
+            continue
+        ws = d.get("workspace") or (ws_of(cwd) if cwd else "")
+        if workspace is not None and ws != workspace:
+            continue
+        src, ses = d.get("source") or "", d.get("session") or ""
+        if src and ses:
+            seen_sessions.add((src, ses))
+        items.append({"time": ts.isoformat(timespec="seconds"), "ts": ts, "source": src, "session": ses,
+                      "workspace": ws, "why": d["why"]})
+
+    # 兼容 shiori.jsonl 之前只留在会话日志里的夹栞（近 days 天内）
+    if conn is not None:
+        try:
+            rows = conn.execute(
+                "SELECT d.source, d.session, d.address, o.started, x.user, x.tools, s.cwd, s.file "
+                "FROM turn_text x JOIN turn_detail d ON d.text=x.id JOIN occurrence o ON o.id=d.occurrence "
+                "JOIN session_detail s ON s.source=d.source AND s.session=d.session "
+                "WHERE x.tools LIKE ? AND o.started >= ? ORDER BY o.started",
+                (f"%{NAME}%", cutoff.strftime("%Y-%m-%dT%H:%M:%S"))).fetchall()
+            for r in rows:
+                if not marked(r["tools"]) or (r["source"], r["session"]) in seen_sessions:
+                    continue
+                ws = ws_of(r["cwd"])
+                if workspace is not None and ws != workspace:
+                    continue
+                ts = _parse_ts(r["started"])
+                if not ts or ts < cutoff:
+                    continue
+                addr = json.loads(r["address"]) if r["address"] else {}
+                w = why(r["file"], addr) or " ".join((r["user"] or "").split())[:60]
+                if w:
+                    items.append({"time": r["started"], "ts": ts, "source": r["source"], "session": r["session"],
+                                  "workspace": ws, "why": w})
+        except Exception:
+            pass
+
+    off = _off_sessions(conn, [(x["source"], x["session"]) for x in items if x["source"] and x["session"]])
+    items = [x for x in items if not (x["source"] and x["session"] and (x["source"], x["session"]) in off)]
+    items.sort(key=lambda x: x["ts"])
+    out = []
+    for x in items:
+        x.pop("ts", None)
+        x["handle"] = handle_of(conn, x["source"], x["session"])
+        out.append(x)
+    return out
+
+
+def wonders(since=None, conn=None, *, log=None):
+    """since（datetime 或 ISO 字符串）之后留给独处的念头（kind='wonder'）→ [{time, source, session, workspace, why, handle}]。"""
+    from ..store import workspace as ws_of
+    since_ts = _parse_ts(since) if isinstance(since, str) else (since.astimezone(timezone.utc) if since else None)
+    out = []
+    for d in _read_log(log):
+        if d.get("kind") != "wonder":
+            continue
+        ts = _parse_ts(d.get("time", ""))
+        if not ts or (since_ts and ts <= since_ts):
+            continue
+        cwd = d.get("cwd") or ""
+        ws = d.get("workspace") or (ws_of(cwd) if cwd else "")
+        src, ses = d.get("source") or "", d.get("session") or ""
+        out.append({"time": ts.isoformat(timespec="seconds"), "source": src, "session": ses,
+                    "workspace": ws, "why": d["why"], "handle": handle_of(conn, src, ses)})
     return out

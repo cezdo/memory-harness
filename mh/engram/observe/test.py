@@ -596,31 +596,47 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(collect.save(self.conn, collect.collector(self.conn), session, turns), (0, 0, 0))
         self.assertIsNone(self.conn.execute("SELECT 1 FROM session_detail WHERE session='child'").fetchone())
 
-    def test_shiori_precise(self):
-        """夹了栞的轮（I7，2026-11-13）：所在的组程序定成精读，不占精读兜底的份额；程序判不读的组（宿主消息）不动。"""
+    def test_shiori_decoupled_from_precise(self):
+        """重要与精读分开（2026-11-29）：夹了栞不再把预览判的不读、粗读强改成精读；精读完全归预览和份额兜底。"""
         row = lambda i, tools="[]": {"ordinal": i, "assistant": "回" * 100, "commentary": "[]", "tools": tools}
         turns = [row(0), row(1), row(2, '["Read", "mcp__mh__shiori"]'), row(3)]
         groups, info = preview.parse("### 第 1–2 轮\n读法：精读\n\n### 第 3 轮\n读法：不读\n\n### 第 4 轮\n读法：粗读\n", turns)
         self.assertEqual([(g["from"], g["how"], g.get("shiori")) for g in groups],
-                         [(1, "精读", None), (3, "精读", [3]), (4, "粗读", None)])
-        self.assertEqual(info["precise_turns"], 2)               # 份额只算预览自己判的精读
+                         [(1, "精读", None), (3, "不读", None), (4, "粗读", None)])
+        self.assertEqual(info["precise_turns"], 2)
 
-    def test_shiori_pending(self):
-        """未落库：夹了栞、还没产出陈述的轮次；产出陈述就不列（2026-11-13）。理由从会话日志那几行里取。"""
+    def test_shiori_recent_and_wonders(self):
+        """7 天手边备忘与独处念头（2026-11-29）：important 留 7 天（落库形成陈述也不消失，挂线后带 L:T 句柄），wonder 供独处按时间取。"""
+        from datetime import datetime, timezone
         from . import shiori
-        self.file.write_text('{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__mh__shiori","input":{"why":"定名 shiori"}}]}}\n')
-        marked = Turn("I7 就叫 shiori", "好", tools=["mcp__mh__shiori"], closed=True, address={"line": [1, 1]})
-        self._collect([Turn("先看看", "嗯", closed=True), marked])
-        got = shiori.pending(self.conn)
-        self.assertEqual([(r["ordinal"], r["user"], r["why"]) for r in got], [(1, "I7 就叫 shiori", "定名 shiori")])
-        self.assertEqual(shiori.pending(self.conn, "别的工作区"), [])
-        turn = self.conn.execute("SELECT occurrence FROM turn_detail WHERE ordinal=1").fetchone()[0]
-        eid = self.conn.execute("INSERT INTO event(born, idx, turn, text, mode, qualifier, speaker, segments, unresolved) "
-                                "VALUES(0, 1, ?, 'x', 'x', 'x', 'x', '[]', '[]')", (turn,)).lastrowid
-        self.assertEqual(len(shiori.pending(self.conn)), 1)       # 有 E 还不算，要形成陈述
-        self.conn.execute("INSERT INTO form_record(born, idx, kind, text, refs, labels, structures, unresolved) "
-                          "VALUES(0, 1, 'turn', 'x', ?, '[]', '{}', '[]')", (json.dumps({"event": [eid]}),))
-        self.assertEqual(shiori.pending(self.conn), [])
+        log = self.dir / "shiori.jsonl"
+        t0 = datetime(2026, 11, 20, 10, tzinfo=timezone.utc)
+        t1 = datetime(2026, 11, 28, 10, tzinfo=timezone.utc)
+        t2 = datetime(2026, 11, 29, 10, tzinfo=timezone.utc)
+        now = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+        shiori.record("太早的备忘", session="old", host="claude", cwd=str(self.dir), log=log, now=t0)
+        r1 = shiori.record("先收尾再看主线", session="s1", host="agy", cwd=str(self.dir), log=log, now=t1)
+        r2 = shiori.record("好奇为什么总是写满上限", "wonder", session="s1", host="agy", cwd=str(self.dir), log=log, now=t2)
+        self.assertIn("保留 7 天", r1)
+        self.assertIn("独处", r2)
+        with self.assertRaises(ValueError):
+            shiori.record("x", "bad", log=log)
+        ws = st.workspace(str(self.dir))
+        got = shiori.recent(self.conn, ws, log=log, now=now)
+        self.assertEqual([(x["why"], x["handle"]) for x in got], [("先收尾再看主线", "")])
+        self.assertEqual(shiori.recent(self.conn, "别的工作区", log=log, now=now), [])
+        # 会话形成话题并挂上线后，手边备忘仍保留在 7 天窗口内，并自动带上 L:T 句柄
+        self.conn.execute("INSERT INTO session_entry(id, born, record, source, session, name, topic, stops, words, unresolved) "
+                          "VALUES(5, 0, 0, 'agy', 's1', '状态评估', '摘要', '[]', '[]', '[]')")
+        self.conn.execute('INSERT INTO topic_line(id, born, name, workspace, node, parent, "from") '
+                          "VALUES(3, 0, '主线', ?, '', '?n/a', '[]')", (ws,))
+        self.conn.execute("INSERT INTO attachment(id, born, entry, line, why) VALUES(1, 0, 5, 3, '')")
+        got2 = shiori.recent(self.conn, ws, log=log, now=now)
+        self.assertEqual([(x["why"], x["handle"]) for x in got2], [("先收尾再看主线", "L3:T5")])
+        # wonder 只由 wonders 按 since 增量取出，同样带 L:T 句柄
+        self.assertEqual(shiori.wonders(since=t2, conn=self.conn, log=log), [])
+        ws_list = shiori.wonders(since=t1, conn=self.conn, log=log)
+        self.assertEqual([(x["why"], x["handle"]) for x in ws_list], [("好奇为什么总是写满上限", "L3:T5")])
 
     def test_zeron_title(self):
         """Zeron 起标题另起的调用（2026-11-07）：唯一一轮是起标题的提示词，记成 kind = title，采集不收。"""
@@ -754,8 +770,9 @@ class ObserveTest(unittest.TestCase):
         segs = json.loads(acts[0]["meta"])["reads"]
         self.assertEqual([(x["from"], x["to"], x["how"]) for x in segs], [(1, 2, "精读"), (3, 3, "粗读"), (4, 4, "不读")])
         deep = acts[1]
-        self.assertIn(deep_rough_read.COUNT_LINE.strip(), deep["input"])     # 字数命令那句跟着模型走：dsh web 有（11-26 回退）
-        self.assertEqual(deep_rough_read.tools("deep", "deepseek-api-deep"), "\n")   # 直接调 API 的没有
+        self.assertNotIn(deep_rough_read.COUNT_LINE.strip(), deep["input"])  # 字数命令那句跟着模型走：直接调 API 的没有（11-28 起）
+        self.assertEqual(deep_rough_read.tools("deep", "deepseek-api-deep"), "\n")
+        self.assertEqual(deep_rough_read.tools("deep", "deepseek-oc-web-deep"), deep_rough_read.COUNT_LINE)   # dsh web 有
         rough = acts[2]
         self.assertIn("这几轮写 1–3 条", rough["input"])                      # 条数范围由程序填：用户 1 条 + 我 1 段（2026-10-19）
         self.assertNotIn("{amount}", rough["input"])
@@ -1463,6 +1480,22 @@ class BackfillTest(unittest.TestCase):
         self.assertAlmostEqual(backfill.floor_of([now - 60]), now - 60, delta=3)
         self.assertAlmostEqual(backfill.floor_of([now - 86400 * 10], days=3), now - 86400 * 3, delta=5)
 
+    def test_sync_ssh_uses_forwarded_port(self):
+        from unittest import mock
+        from . import backfill, listen
+
+        with mock.patch.object(backfill, "load", return_value=(set(), [])), \
+                mock.patch.object(backfill, "targets", return_value=[]), \
+                mock.patch.object(backfill, "free_port", return_value=5801) as free, \
+                mock.patch.object(listen, "config", return_value=("fixture", "fixture.invalid:5701", 5700, "")), \
+                mock.patch.object(listen, "tunnel") as tunnel, mock.patch.object(listen, "WS") as ws:
+            self.assertEqual(backfill.sync(log=lambda _: None), 0)
+        free.assert_called_once_with(5800)
+        tunnel.assert_called_once_with("fixture", "fixture.invalid:5701", 5801)
+        ws.assert_called_once_with("127.0.0.1", 5801, headers=[])
+        ws.return_value.close.assert_called_once()
+        tunnel.return_value.terminate.assert_called_once()
+
     def test_sync(self):
         import socket
         import struct
@@ -1518,7 +1551,7 @@ class BackfillTest(unittest.TestCase):
                     mock.patch.object(listen, "config", return_value=(None, f"127.0.0.1:{port}", port, "t0k")), \
                     mock.patch.object(listen, "groups", return_value={100000001}), \
                     mock.patch.object(listen, "private", return_value=()), \
-                    mock.patch.object(backfill, "free_port", return_value=port):
+                    mock.patch.object(backfill, "free_port", side_effect=AssertionError("直连不分配隧道端口")):
                 self.assertEqual(backfill.sync(write=True, days=3650, log=out.write), 1)
             rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
         t.join(5)

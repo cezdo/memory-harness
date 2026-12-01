@@ -71,19 +71,30 @@ class SelfTest(unittest.TestCase):
 
     @patch.object(confine, "ready", lambda: "")             # 沙箱在不在由 test_confine 管；没有 bwrap 的机器（macOS）也照样判先后
     def test_pick(self):
+        slog = Path(self.tmp.name) / "shiori.jsonl"
         free, now = (lambda: False), datetime(2026, 11, 22, 10)
-        self.assertEqual(pick(now, {}, self.root, free), (None, ""))                           # 没有便签
+        self.assertEqual(pick(now, {}, self.root, free, db=self.db, shiori_log=slog), (None, ""))   # 没有便签也没有新念头
         self.note("晚", "at: 2026-11-21\n---\n晚到的")
         self.note("早", "at: 2026-11-09\n---\n早到的")
         self.note("周", "every: 7d\n---\n每周")
         st = {"woke": {"周": "2026-11-20T10:00:00"}}
-        self.assertEqual(pick(now, st, self.root, free)[0]["name"], "早")                      # 到点最早的先叫
-        self.assertIsNone(pick(now, {**st, "run": {"note": "x"}}, self.root, free)[0])          # 有一次醒来还没收
-        self.assertIsNone(pick(now, st, self.root, lambda: True)[0])                           # 额度吃紧
+        self.assertEqual(pick(now, st, self.root, free, db=self.db, shiori_log=slog)[0]["name"], "早")      # 到点最早的先叫
+        self.assertIsNone(pick(now, {**st, "run": {"note": "x"}}, self.root, free, db=self.db, shiori_log=slog)[0])   # 有一次醒来还没收
+        self.assertIsNone(pick(now, st, self.root, lambda: True, db=self.db, shiori_log=slog)[0])           # 额度吃紧
         full = {**st, "log": ["2026-11-22T01:00:00", "2026-11-22T04:00:00", "2026-11-22T07:00:00"]}
-        self.assertIn("醒了 3 次", pick(now, full, self.root, free)[1])                         # 自我交流要少
+        self.assertIn("醒了 3 次", pick(now, full, self.root, free, db=self.db, shiori_log=slog)[1])        # 自我交流要少
         st2 = {**st, "retry": {"早": "2026-11-23T00:00:00"}}
-        self.assertEqual(pick(now, st2, self.root, free)[0]["name"], "晚")                     # 没正常结束的隔一天再叫
+        self.assertEqual(pick(now, st2, self.root, free, db=self.db, shiori_log=slog)[0]["name"], "晚")     # 没正常结束的隔一天再叫
+        # 白天留下了 wonder 念头：没有文件便签到点时，叫醒无题的“独处”；刚独处过不满 1 天则先不叫
+        from ...engram.observe import shiori
+        from datetime import timezone
+        shiori.record("好奇为什么会锚定数字", "wonder", session="s1", host="claude", cwd="/w", log=slog,
+                      now=datetime(2026, 11, 22, 1, tzinfo=timezone.utc))
+        st_quiet = {"woke": {"早": "2026-11-22T08:00:00", "晚": "2026-11-22T08:00:00", "周": "2026-11-20T10:00:00"}}
+        got_sol = pick(now, st_quiet, self.root, free, db=self.db, shiori_log=slog)[0]
+        self.assertEqual((got_sol["name"], got_sol["solitude"]), ("独处", True))
+        st_just_woke = {**st_quiet, "woke": {**st_quiet["woke"], "独处": "2026-11-22T02:00:00"}}
+        self.assertIsNone(pick(now, st_just_woke, self.root, free, db=self.db, shiori_log=slog)[0])
 
     def test_thread(self):
         class Host:
@@ -113,26 +124,47 @@ class SelfTest(unittest.TestCase):
         self.assertFalse(claude.resumable("abc", h))
 
     def test_awaken(self):
-        n = {"name": "探索", "at": None, "every": 7, "body": "看看 mh 的现状。"}
+        slog = Path(self.tmp.name) / "shiori.jsonl"
+        n = {"name": "探索", "path": self.root / "便签/探索.md", "at": None, "every": 7, "body": "看看 mh 的现状。"}
         got = awaken(n, datetime(2026, 11, 15, 10), self.root / "2026-11-15-探索", False, "abc",
-                     datetime(2026, 11, 8, 1), self.root / "草稿")
+                     datetime(2026, 11, 8, 1), self.root / "草稿", db=self.db, shiori_log=slog)
         self.assertTrue(got.startswith("看看 mh 的现状。"))                                      # 便签在前，是我自己的话
         self.assertIn("every: 7d，上次醒在 11-08 01:00", got)
         self.assertIn("另开一段", got)
         self.assertNotIn("太长了", got)
         self.assertIn("草稿纸", got)
-        self.assertIn("main 在", got)                                                          # 世界的现状由程序填
+        self.assertIn("读（含记忆库、其他目录与网络）不做限制", got)
+        self.assertIn("最近的经历与念头", got)
+        self.assertNotIn("main 在", got)                                                       # 普通醒来不再塞 mh 运维快照
         self.assertNotIn("不会被采进记忆", got)                                                 # 那句只属于旧的方向探索
         from ...engram.observe.label import wake_note
         self.assertEqual(wake_note(got), "探索")                                               # form 按它把会话挂到便签那条线
+        # 无题独处醒来：wake_note 同样认出“独处”，且眼前带出白天留下的 wonder 念头
+        from ...engram.observe import shiori
+        from datetime import timezone
+        shiori.record("好奇两处设计为什么自相似", "wonder", session="s9", host="agy", cwd="/w", log=slog,
+                      now=datetime(2026, 11, 15, 1, tzinfo=timezone.utc))
+        sol = {"name": "独处", "path": None, "body": "自由追问。", "solitude": True}
+        got_sol = awaken(sol, datetime(2026, 11, 15, 10), self.root / "2026-11-15-独处", False, None,
+                         None, self.root / "草稿", db=self.db, shiori_log=slog)
+        self.assertEqual(wake_note(got_sol), "独处")
+        self.assertIn("好奇两处设计为什么自相似", got_sol)
+        # 方向探索仍附 mh 运维现状
+        ops = {"name": "方向探索", "path": self.root / "便签/方向探索.md", "at": None, "every": 28, "body": "回访。"}
+        self.assertIn("main 在", awaken(ops, datetime(2026, 11, 15, 10), self.root / "2026-11-15-方向探索", False, None,
+                                        None, self.root / "草稿", db=self.db, shiori_log=slog))
         # 上一次没正常结束：此刻里写明接着哪次、目录和草稿纸在哪，不从头来（2026-11-15）
         broken = {"dir": str(self.root / "2026-11-14-探索"), "logs": "/data/self-runs/2026-11-14-探索", "said": "hit your limit",
                   "timed_out": False, "at": "2026-11-14T01:52:48"}
-        got = awaken(n, datetime(2026, 11, 15, 10), self.root / "2026-11-15-探索", False, "abc", None, self.root / "草稿", broken)
+        got = awaken(n, datetime(2026, 11, 15, 10), self.root / "2026-11-15-探索", False, "abc", None, self.root / "草稿",
+                     broken, db=self.db, shiori_log=slog)
         self.assertIn("上一次醒来（2026-11-14 01:52）没有正常结束", got)
         self.assertIn("/data/self-runs/2026-11-14-探索/", got)
         self.assertIn("hit your limit", got)
         self.assertEqual(wake_note(got), "探索")
+        # 夜晚读权限：Claude Code 放行 WebSearch 与 WebFetch
+        self.assertIn("WebSearch", claude.TOOLS)
+        self.assertIn("WebFetch", claude.TOOLS)
 
     def test_settle(self):
         """没正常结束的醒来由在场的会话收完：记成那次醒过，不再重叫（2026-11-15）。"""
@@ -199,7 +231,7 @@ class SelfTest(unittest.TestCase):
         self.assertTrue(all(str(REPO) in c for c in cmds))                                     # 只装 mh 自己的钩子
         self.assertFalse(s["autoMemoryEnabled"])
         self.assertIn("mh", json.loads((h / "mcp.json").read_text())["mcpServers"])
-        self.assertTrue((h / ".credentials.json").is_symlink())
+        self.assertFalse((h / ".credentials.json").exists())         # 认证不在这里配：launch 里经 invoke.claude_auth（长期令牌或链回）
 
     @unittest.skipUnless(shutil.which("bwrap"), "没有 bwrap")
     def test_confine(self):
@@ -260,17 +292,24 @@ class SelfTest(unittest.TestCase):
         (w / "核查.md").write_text("- 越界：**有**\n")
         (self.root / "2026-10-01-太早").mkdir()
         (self.root / "2026-11-15-探索-2").mkdir()
+        (self.root / "2026-11-20-日常独处").mkdir()                                            # 没有写信且没有越界：不进手记
         (self.root / "不是醒来").mkdir()
-        self.assertEqual([n for _, n, _ in wakes(self.root)], ["太早", "探索", "探索"])
+        self.assertEqual([n for _, n, _ in wakes(self.root)], ["太早", "探索", "探索", "日常独处"])
         got = "\n".join(section(REPO, now, self.root, {}, {}, self.db))
         self.assertIn("到点的便签", got)
         self.assertIn("命名影子攒了几次", got)
         self.assertNotIn("还没到", got)
         self.assertIn("认不出的条件：下周二", got)
         self.assertIn("11-15 醒来（探索）", got)
+        self.assertNotIn("日常独处", got)
         self.assertIn(TO_USER, got)
         self.assertIn("核查：越界", got)
         self.assertNotIn("太早", got)
+        from . import mark_read
+        st_read = {}
+        mark_read("2026-11-15-探索", st=st_read)
+        (w / "核查.md").write_text("- 越界：没有\n")
+        self.assertNotIn("11-15 醒来（探索）", "\n".join(section(REPO, now, self.root, {}, st_read, self.db)))
         self.assertNotIn("命名影子攒了几次", "\n".join(section(REPO, now, self.root, {"命名影子": datetime(2026, 11, 22, 9)}, {}, self.db)))
         busy = {"run": {"note": "命名影子", "started": "2026-11-22T09:00:00", "dir": str(self.root / "2026-11-22-命名影子")}}
         got = "\n".join(section(REPO, now, self.root, {}, busy, self.db))
@@ -323,6 +362,28 @@ class SelfTest(unittest.TestCase):
                         ("醒", str(ROOT), "?unknown")])                                       # 时刻不知道的不算
         self.assertEqual(turns(now, self.db), (1, 2))
         self.assertIn("- 最近 7 天的轮次：self 1，别的工作区 2", section(REPO, now, self.root, {}, {}, self.db))
+
+    def test_recent_world_with_db(self):
+        """醒来眼前的经历视野（2026-11-29）：读库列出外面的新话题与偶然浮现的旧话题，排除 self 自己的话题。"""
+        from . import world
+        conn = store.connect(self.db)
+        for i, (ses, cwd, ts, name, topic) in enumerate([
+            ("s_new", "/home/u/proj", "2026-11-28T05:00:00Z", "加密切换", "完成注册表加密"),
+            ("s_old", "/home/u/proj", "2026-10-08T05:00:00Z", "旧话题", "示例旧事"),
+            ("s_self", str(ROOT), "2026-11-28T06:00:00Z", "自语测试", "不该算外面新经历"),
+        ], 1):
+            conn.execute("INSERT INTO session_detail VALUES (?, 'claude', ?, '', 'main', '', ?, '', '')", (2000 + i, ses, cwd))
+            conn.execute("INSERT INTO occurrence VALUES (?, 'act', ?, ?, 'form', 0, '{}', '?', 0, 0, 'ok', '', '{}')", (100 + i, ts, ts))
+            conn.execute("INSERT INTO session_entry VALUES (?, ?, 0, 'claude', ?, ?, ?, '[]', '[]', '[]')", (i, 100 + i, ses, name, topic))
+        conn.execute('INSERT INTO topic_line VALUES (9, 101, "主线", "proj", "", "?n/a", "[]")')
+        conn.execute("INSERT INTO attachment VALUES (1, 101, 1, 9, '')")
+        conn.commit()
+        conn.close()
+        got = world.recent_world(since=datetime(2026, 11, 25, 0), now=datetime(2026, 11, 29, 12),
+                                 db=self.db, shiori_log=Path(self.tmp.name) / "empty.jsonl")
+        self.assertIn("L9:T1 加密切换：完成注册表加密", got)
+        self.assertIn("旧话题：示例旧事", got)
+        self.assertNotIn("自语测试", got)
 
 
 if __name__ == "__main__":

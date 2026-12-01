@@ -335,6 +335,28 @@ class LoopTest(unittest.TestCase):
         self.assertIsNone(chat)
         self.assertGreater(wait, 0)
 
+    def test_active_ignores_sticker_and_records_local_sent(self):
+        r, calls = self.make(["（不回）"])
+        chat = ("group", "5")
+        r.said[chat] = time.time()
+        # 活跃窗口下纯表情包不单独触发
+        r.note({**self.msg(10, 3, ""), "message": [{"type": "mface", "data": {"summary": "[躲车底下]"}}]})
+        self.assertNotIn(chat, r.pending)
+        # 发出回复后立刻记进历史，不等 message_sent 回传模型就能看到
+        r._record_sent(chat, ["刚回过这句"])
+        r.note(self.msg(11, 3, "确实"))
+        self.assertIn(chat, r.pending)
+        text, _ = r.compose(chat, active=True)
+        self.assertEqual(text, SKIP)
+        self.assertIn("我：刚回过这句", calls[0])
+        self.assertIn("语义或话题有新变化", calls[0])
+        # 真实 message_sent 回传时原地升级 id，不重复记一条
+        before = len(r.history[chat])
+        r.note({**self.msg(777, 9, "刚回过这句"), "post_type": "message_sent"})
+        self.assertEqual(len(r.history[chat]), before)
+        self.assertIn("777", r.mine)
+        self.assertIn("777", r.by_id)
+
 
 if __name__ == "__main__":
     unittest.main()

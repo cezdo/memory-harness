@@ -776,44 +776,50 @@ class RunbookTest(unittest.TestCase):
 
 
 class ShioriSectionTest(unittest.TestCase):
-    def test_pending_lines(self):
-        """近况“未落库”（I7，2026-11-13）：一轮一行，时间、宿主、第几轮、理由、你说的话；没有就不给这一节；读库出错也不给。"""
+    def test_recent_lines_and_entry(self):
+        """近况“手边备忘”（I7，2026-11-29）：近 7 天夹的栞，已形成话题的带句柄，未形成的带宿主与会话短号；工具栏含 shiori。"""
         from ...engram.observe import shiori
-        from . import status
-        row = {"source": "claude", "session": "abcdef123456", "ordinal": 4, "started": "2026-11-13T14:05:00+09:00",
-               "user": "I7 就叫\nshiori", "why": "定名", "file": ""}
-        with patch.object(shiori, "pending", lambda conn, ws: [row]):
-            self.assertEqual(status._shiori("memory-harness", conn=object()),
-                             ["- 11-13 14:05 · Claude Code · 第 5 轮（abcdef12）：定名；你说：I7 就叫 shiori"])
-        with patch.object(shiori, "pending", lambda conn, ws: []):
+        from . import entry, status
+        self.assertIn("mcp__mh__shiori", entry(None, "/w", "claude"))
+        self.assertIn("mcp_mh_shiori", entry(None, "/w", "agy"))
+        rows = [{"time": "2026-11-28T05:05:00+00:00", "source": "claude", "session": "abcdef123456",
+                 "workspace": "memory-harness", "why": "先记下收尾项", "handle": ""},
+                {"time": "2026-11-29T05:05:00+00:00", "source": "agy", "session": "99998888",
+                 "workspace": "memory-harness", "why": "默认保留七天", "handle": "L3:T5"}]
+        with patch.object(shiori, "recent", lambda conn, ws: rows):
+            got = status._shiori("memory-harness", conn=object())
+            self.assertEqual(len(got), 2)
+            self.assertIn("Claude Code（abcdef12） · 先记下收尾项", got[0])
+            self.assertTrue(got[1].endswith("· 默认保留七天（L3:T5）"))
+        with patch.object(shiori, "recent", lambda conn, ws: []):
             self.assertEqual(status._shiori("memory-harness", conn=object()), [])
-        with patch.object(shiori, "pending", lambda conn, ws: 1 / 0):
+        with patch.object(shiori, "recent", lambda conn, ws: 1 / 0):
             self.assertEqual(status._shiori("memory-harness", conn=object()), [])
 
     def test_fallback_reflex_and_shiori(self):
-        """没有手写近况源的工作区（如 zeron、self）：照常送达环境级反射（I9）和未落库栞（I7）（2026-11-19）。"""
+        """没有手写近况源的工作区（如 zeron、self）：照常送达环境级反射（I9）和手边备忘栞（I7）（2026-11-19 / 11-29）。"""
         from ...engram.observe import shiori
         from .. import reflex
         from . import render, status
-        row = {"source": "dsh", "session": "12345678abcd", "ordinal": 1, "started": "2026-11-19T10:00:00+08:00",
-               "user": "记一下", "why": "要紧", "file": ""}
+        row = {"time": "2026-11-29T02:00:00+00:00", "source": "dsh", "session": "session-12345678abcd",
+               "workspace": "self", "why": "要紧备忘", "handle": ""}
         with tempfile.TemporaryDirectory() as d:
             env_f = Path(d) / "env.md"
             env_f.write_text("## 反射\n\n- 发文件：scp 到 vps（L1:T1:S1）\n")
-            with patch.object(reflex, "ENV", env_f), patch.object(shiori, "pending", lambda conn, ws: [row] if ws == "self" else []):
+            with patch.object(reflex, "ENV", env_f), patch.object(shiori, "recent", lambda conn, ws: [row] if ws == "self" else []):
                 fb_self = status.fallback("self", conn=object())
                 self.assertIn("## 近况（self）", fb_self)
                 self.assertIn("### 反射", fb_self)
                 self.assertIn("- 发文件：scp 到 vps（L1:T1:S1）", fb_self)
-                self.assertIn("### 未落库", fb_self)
-                self.assertIn("第 2 轮（12345678）：要紧", fb_self)
+                self.assertIn("### 手边备忘", fb_self)
+                self.assertIn("dsh（12345678） · 要紧备忘", fb_self)
                 fb_other = status.fallback("zeron", conn=object())
                 self.assertIn("### 反射", fb_other)
-                self.assertNotIn("### 未落库", fb_other)
+                self.assertNotIn("### 手边备忘", fb_other)
                 with patch.object(status, "read", lambda ws, **k: ""):
                     rendered = render("/home/u/.memory-harness/self", host="dsh", conn=object())
                     self.assertIn("### 反射", rendered)
-                    self.assertIn("### 未落库", rendered)
+                    self.assertIn("### 手边备忘", rendered)
 
 
 class WorktreeStatusTest(unittest.TestCase):

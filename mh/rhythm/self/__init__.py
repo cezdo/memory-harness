@@ -41,6 +41,12 @@ SHOW = timedelta(days=14)          # 醒来留下的东西在手记里列多久�
 TIMEOUT = timedelta(hours=4)       # 醒着这么久还没完就停掉
 DAILY = 3                          # 24 小时里最多醒几次：自我交流要一直比对外的少得多（设计“回声与读者”）
 RETRY = timedelta(days=1)          # 一次醒来没正常结束，这张便签隔这么久再叫
+SOLITUDE = "独处"                  # 无预设题目的自主醒来（2026-11-29：不绑在 SOP 便签上，给纯粹的好奇心领地）
+SOLITUDE_GAP = timedelta(days=1)   # 无题独处至少隔这么久
+SOLITUDE_TOPICS = 12               # 没有新 wonder 念头时，外面新形成这么多话题也醒一次
+SOLITUDE_BODY = ("这一段独处没有预设的题目。看看白天留下的念头、最近在各处经历的事，或者房间里上次没想完的笔记，"
+                 "顺着自己真正好奇的地方去翻、去查、去想；没什么特别触动的，留一句随想就早点停。")
+OPS_NOTES = ("方向探索",)          # 需要附 mh 仓库与常驻服务运维快照的维护便签
 RATIO = timedelta(days=7)          # 手记里比 self 和外界的轮次看多久：和 self.json 的 log 留的一样长，盖得住“每 7 天”的便签，
                                    # 又短到偏了能及时看出来（设计“回声与读者”：偏了再收，先只列数）
 _AT = re.compile(r"^at\s*[:：]\s*(\d{4}-\d{2}-\d{2})\s*$")      # 便签头里程序认的键一律英文（用户 11-08）
@@ -93,20 +99,41 @@ def due(note, now, woke=None, count=None):
     return bool(note["every"]) and (woke is None or now - woke >= timedelta(days=note["every"]))
 
 
-def new_topics(since, db=store.DEFAULT_DB):
+def new_topics(since, db=store.DEFAULT_DB, exclude_self=False):
     """since 以后新出现的话题：第一次写出会话入口的时刻在 since 以后的会话有几个（只读库；读不了算 0）。"""
+    if not db or not Path(db).exists():
+        return 0
     try:
         conn = store.connect(db, readonly=True)
     except Exception:
         return 0
     try:
-        return conn.execute("""SELECT COUNT(*) FROM (SELECT s.source, s.session, MIN(o.started) AS first FROM session_entry s
-                               JOIN occurrence o ON o.id = s.born GROUP BY s.source, s.session) WHERE first >= ?""",
-                            (since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),)).fetchone()[0]
+        rows = conn.execute("""SELECT s.source, s.session, d.cwd, MIN(o.started) AS first
+                               FROM session_entry s JOIN occurrence o ON o.id = s.born
+                               LEFT JOIN session_detail d ON d.source = s.source AND d.session = s.session
+                               GROUP BY s.source, s.session""").fetchall()
+        iso = since.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+        got = [r for r in rows if (r["first"] or "") >= iso and not (r["first"] or "").startswith("?")]
+        if exclude_self:
+            got = [r for r in got if store.session_workspace(r["source"], r["session"], r["cwd"] or "") != SELF_WORKSPACE]
+        return len(got)
     except Exception:
         return 0
     finally:
         conn.close()
+
+
+def solitude_note(now, woke_at=None, *, db=store.DEFAULT_DB, shiori_log=None):
+    """无题独处到点了没有 → 虚拟 note 或 None：距上次独处满 SOLITUDE_GAP，且有新的 wonder 念头或外面新话题满 SOLITUDE_TOPICS。"""
+    from ...engram.observe import shiori
+    if woke_at and now - woke_at < SOLITUDE_GAP:
+        return None
+    has_wonder = bool(shiori.wonders(since=woke_at, log=shiori_log))
+    since = woke_at or (now - timedelta(days=7))
+    if not has_wonder and new_topics(since, db=db, exclude_self=True) < SOLITUDE_TOPICS:
+        return None
+    return {"name": SOLITUDE, "path": None, "at": None, "every": None, "topics": None,
+            "host": hosts.DEFAULT, "body": SOLITUDE_BODY, "bad": [], "solitude": True, "has_wonder": has_wonder}
 
 
 # ---- 状态：数据目录的 self.json ----
@@ -158,20 +185,22 @@ def thread(st, name, host):
     return host.new_session(), False, prev and prev["session"]
 
 
-def awaken(note, now, d, resumed, prev, last=None, scratch=None, broken=None):
-    """醒来那一轮眼前的东西：便签正文，加程序写的“此刻”。没有别的说明，怎么待在这里写在 self 的 AGENTS.md。
+def awaken(note, now, d, resumed, prev, last=None, scratch=None, broken=None, *, db=store.DEFAULT_DB, shiori_log=None):
+    """醒来那一轮眼前的东西：便签（或无题独处说明），加程序写的“此刻”和近期经历视野。没有别的说明，怎么待在这里写在 self 的 AGENTS.md。
     broken：这张便签上一次醒来没正常结束时 finish 留下的（目录、草稿纸、最后一句）。每次另开会话，不说就会从头重做（11-15 第 4 轮被额度截断）。"""
-    cond = "；".join(filter(None, [f"at: {note['at']}" if note["at"] else "", f"every: {note['every']}d" if note["every"] else "",
+    cond = "；".join(filter(None, [f"at: {note['at']}" if note.get("at") else "", f"every: {note['every']}d" if note.get("every") else "",
                                    f"topics: {note['topics']}" if note.get("topics") else ""]))
     home_ = Path.home()
     show = lambda p: "~/" + str(Path(p).relative_to(home_)) if Path(p).is_relative_to(home_) else str(p)
-    lines = [note["body"], "", "---",
-             f"此刻：{now:%Y-%m-%d %H:%M}。叫醒我的便签：`{NOTES}/{note['name']}.md`（{cond or '没写条件'}"
-             + (f"，上次醒在 {last:%m-%d %H:%M}" if last else "") + "）。",
-             f"这次醒来的目录：`{show(d)}`（已经建好）。"]
+    if note.get("solitude") or not note.get("path"):
+        why_line = f"此刻：{now:%Y-%m-%d %H:%M}。叫醒方式：无题的`{note['name']}`" + (f"（上次醒在 {last:%m-%d %H:%M}）" if last else "") + "。"
+    else:
+        why_line = (f"此刻：{now:%Y-%m-%d %H:%M}。叫醒我的便签：`{NOTES}/{note['name']}.md`（{cond or '没写条件'}"
+                    + (f"，上次醒在 {last:%m-%d %H:%M}" if last else "") + "）。")
+    lines = [note["body"], "", "---", why_line, f"这次醒来的目录：`{show(d)}`（已经建好）。"]
     if scratch:
         lines.append(f"草稿纸：`{show(scratch)}`（数据目录里，不进 self、不进记忆；克隆、临时文件放这里）。")
-    lines.append(f"除了 self 和草稿纸，文件系统都是只读的：写别处会报 {confine.DENIED}。")
+    lines.append(f"除了 self 和草稿纸，文件系统都是只读的：写别处会报 {confine.DENIED}；读（含记忆库、其他目录与网络）不做限制。")
     if resumed:
         lines.append("这是接着上次那段会话醒来的。")
     elif prev:
@@ -184,7 +213,9 @@ def awaken(note, now, d, resumed, prev, last=None, scratch=None, broken=None):
         if broken.get("said"):
             lines.append(f"- 那次最后一句：{broken['said']}")
         lines.append("先读那两处，看做到了哪、哪些已经落了盘，接着做剩下的；接着写的放进这次的目录，开头指回那次的。")
-    lines += ["", "世界的现状（程序编的）：", world.world(now)]
+    lines += ["", "最近的经历与念头（程序编的）：", world.recent_world(since=last, now=now, db=db, shiori_log=shiori_log)]
+    if note["name"] in OPS_NOTES:
+        lines += ["", "mh 运维现状（程序编的）：", world.world(now)]
     return "\n".join(lines)
 
 
@@ -332,14 +363,20 @@ def settle(name, st=None):
     return f"{name}：{Path(left['dir']).name} 记成收完了，下次照便签的条件再叫"
 
 
-def pick(now, st, root=ROOT, busy=None):
-    """该叫醒哪张便签 → (便签或 None, 为什么)。程序先判：有在跑的不叫；24 小时里醒满 DAILY 次不叫；便签的宿主说现在不能（额度）不叫。
+def pick(now, st, root=ROOT, busy=None, *, db=store.DEFAULT_DB, shiori_log=None):
+    """该叫醒哪张便签（含无题独处）→ (便签或 None, 为什么)。程序先判：有在跑的不叫；24 小时里醒满 DAILY 次不叫；宿主说现在不能（额度）不叫。
     busy：测试替换，给了就不问宿主。
-    到点的里面，先叫到点最早的（`到` 按日期，`每` 按上次醒 + 间隔）。"""
+    到点的里面，先叫到点最早的（`at` 按日期，`every` 按上次醒 + 间隔，无题独处按上次独处 + SOLITUDE_GAP）。"""
     if st.get("run"):
         return None, "有一次醒来还没收"
     woke, retry = state(st), st.get("retry", {})
-    ready = [n for n in notes(root) if due(n, now, woke.get(n["name"]), new_topics)
+    count = lambda s: new_topics(s, db=db)
+    candidates = list(notes(root))
+    sol = solitude_note(now, woke.get(SOLITUDE), db=db, shiori_log=shiori_log)
+    if sol is not None:
+        candidates.append(sol)
+    ready = [n for n in candidates
+             if (n.get("solitude") or due(n, now, woke.get(n["name"]), count))
              and not (n["name"] in retry and now < datetime.fromisoformat(retry[n["name"]]))]
     if not ready:
         return None, ""
@@ -357,8 +394,12 @@ def pick(now, st, root=ROOT, busy=None):
         ready = [n for n in ready if not why[n["host"]]]
         if not ready:
             return None, "；".join(sorted(set(why.values())))
-    since = lambda n: datetime.combine(n["at"], datetime.min.time()) if n["at"] and not woke.get(n["name"]) \
-        else (woke[n["name"]] + timedelta(days=n["every"]) if n["every"] and woke.get(n["name"]) else datetime.min)
+    def since(n):
+        if n.get("solitude"):
+            return (woke[SOLITUDE] + SOLITUDE_GAP) if woke.get(SOLITUDE) else (now - SOLITUDE_GAP if n.get("has_wonder") else now)
+        if n["at"] and not woke.get(n["name"]):
+            return datetime.combine(n["at"], datetime.min.time())
+        return (woke[n["name"]] + timedelta(days=n["every"])) if n["every"] and woke.get(n["name"]) else datetime.min
     return min(ready, key=since), ""
 
 
@@ -459,22 +500,38 @@ def turns(now=None, db=store.DEFAULT_DB):
     return own, sum(n for *_, n in rows) - own
 
 
+def mark_read(*names, st=None):
+    """把写给用户的信标成已读，手记不再重复列。"""
+    own = st is None
+    st = load() if own else st
+    seen = st.setdefault("read_letters", [])
+    for n in names:
+        k = Path(n).name
+        if k not in seen:
+            seen.append(k)
+    if own:
+        _save(st)
+    return seen
+
+
 def section(repo, now=None, root=ROOT, woke=None, st=None, db=store.DEFAULT_DB):
-    """手记近况里的一节（只给 memory-harness 这个仓库）：醒着的、到点的便签、头里有认不出的行的便签、最近醒来留下的东西，
-    再加 self 和别的工作区最近的轮次数（self 一轮都没有时不列）。"""
+    """手记近况里的一节（只给 memory-harness 这个仓库）：醒着的、到点的便签、头里有认不出的行的便签、
+    未读的写给用户的信（及有越界异常的醒来），再加 self 和别的工作区最近的轮次数（2026-11-29 起不再列日常无信的醒来流水）。"""
     if Path(repo).resolve() != REPO:
         return []
     now = now or datetime.now()
     st = load() if st is None else st
     woke = state(st) if woke is None else woke
+    read_letters = set(st.get("read_letters") or ())
     home_ = Path.home()
     show = lambda p: "~/" + str(Path(p).relative_to(home_)) if Path(p).is_relative_to(home_) else str(p)
     out = []
     if st.get("run"):
         out.append(f"- 醒着：{st['run']['note']}，{datetime.fromisoformat(st['run']['started']):%m-%d %H:%M} 起（`{show(st['run']['dir'])}`）")
     running = (st.get("run") or {}).get("note")
+    count = lambda s: new_topics(s, db=db)
     for n in notes(root):
-        if n["name"] != running and due(n, now, woke.get(n["name"]), new_topics):
+        if n["name"] != running and due(n, now, woke.get(n["name"]), count):
             first = n["body"].splitlines()[0] if n["body"] else ""
             out.append(f"- 到点的便签 `{show(n['path'])}`" + (f"：{first[:60]}" if first else ""))
         if n["bad"]:
@@ -482,11 +539,15 @@ def section(repo, now=None, root=ROOT, woke=None, st=None, db=store.DEFAULT_DB):
     for day, name, p in wakes(root):
         if now.date() - day < SHOW:
             check = (p / "核查.md").read_text() if (p / "核查.md").exists() else ""
+            outside = "越界：**有**" in check
+            has_letter = (p / TO_USER).exists() and p.name not in read_letters
+            if not has_letter and not outside:
+                continue
             letter = ""
-            if (p / TO_USER).exists():
+            if has_letter:
                 letter = f"，有写给你的 `{TO_USER}`" + (f"（预览站「{Path(TO_USER).stem}」）" if st.get("posted", {}).get(p.name, {}).get("id") else "")
             out.append(f"- {day:%m-%d} 醒来（{name}）：`{show(p)}`" + letter
-                       + ("；核查：越界" if "越界：**有**" in check else ""))
+                       + ("；核查：越界" if outside else ""))
     own, others = turns(now, db)
     if own:                            # 只列数，不设线：还没有案例说多少算偏（设计“回声与读者”）
         out.append(f"- 最近 {RATIO.days} 天的轮次：self {own}，别的工作区 {others}")

@@ -20,6 +20,7 @@ import sys
 import tomllib
 from datetime import datetime
 from pathlib import Path
+from stat import S_ISDIR, S_ISLNK, S_ISREG
 
 VERSION = 1
 LOOPS = ("observe", "form", "tidy")      # 写库的三个循环：各自常驻时拿着数据目录里的 <名>.lock（rhythm.lock）
@@ -28,7 +29,7 @@ LOOPS = ("observe", "form", "tidy")      # 写库的三个循环：各自常驻�
 TAKE = (                                  # 正本、原始记录和状态：带走
     "engram.db",                          # 库（单独做 backup，不直接拷）
     "events", "imports", "archive",       # 钩子事件与错误日志、导入的对话、旧记忆系统的存档
-    "observe-switch.jsonl", "souhatsu-switch.jsonl", "yorimichi.jsonl",   # 开关记录（采集的一个来源）
+    "observe-switch.jsonl", "souhatsu-switch.jsonl", "yorimichi.jsonl", "shiori.jsonl",   # 开关与夹栞记录
     "cleaned.jsonl",                      # 清理记录
     "kernel", "kernel-log.jsonl", "names.json",                           # 内核态、名单变体
     "tidy-state.json", "status",          # 整理循环的状态与现状
@@ -70,7 +71,8 @@ def plan(data, moving=LOOPS):
 
 
 def source_roots(home=None, data=None):
-    """各采集来源读的目录里，在家目录下、不在数据目录里的（数据目录里的随隔离 home 留下）。按来源模块自己的 ROOT / ROOTS，不另抄一份。"""
+    """各采集来源读的目录里，在家目录下、不在数据目录里的（数据目录里的随隔离 home 留下）。按来源模块自己的 ROOT / ROOTS，不另抄一份；
+    模块给了 ORIGINALS 的（目录里还有本机的程序、令牌、设置），只带其中这几样。"""
     from ..engram import store
     from ..engram.observe.sources import SOURCES
     home, data = Path(home or Path.home()), Path(data or store.HOME)
@@ -80,8 +82,11 @@ def source_roots(home=None, data=None):
             if r is None:
                 continue
             r = Path(r)
-            if r.is_relative_to(home) and not r.is_relative_to(data) and r not in roots:
-                roots.append(r)
+            if not r.is_relative_to(home) or r.is_relative_to(data):
+                continue
+            for x in [r / k for k in getattr(mod, "ORIGINALS", ())] or [r]:
+                if x not in roots:
+                    roots.append(x)
     return roots
 
 
@@ -144,9 +149,22 @@ def _commit(repo):
     return r.stdout.strip() or None
 
 
+def _backup(src, dst):
+    """SQLite 库用 backup 拷成单文件（wal 里没落盘的一起带上）。"""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    s, t = sqlite3.connect(f"file:{src}?mode=ro", uri=True), sqlite3.connect(dst)
+    try:
+        s.backup(t)
+    finally:
+        s.close()
+        t.close()
+
+
 def _copy(src, dst):
-    """拷一个文件或目录（保留时间戳）；目录合并进已有的。"""
-    if src.is_dir() and not src.is_symlink():
+    """拷一个文件或目录（保留时间戳）；目录合并进已有的。单独点名的 .db 按 SQLite backup 拷。"""
+    if src.suffix == ".db" and src.is_file() and not src.is_symlink():
+        _backup(src, dst)
+    elif src.is_dir() and not src.is_symlink():
         shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
     else:
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -174,12 +192,7 @@ def export(dest, *, data=None, home=None, config=None, roots=None, live=False, m
         src = data / name
         if name == "engram.db":
             print(f"库：backup {src}", file=log)
-            s, t = sqlite3.connect(f"file:{src}?mode=ro", uri=True), sqlite3.connect(dest / "data" / name)
-            try:
-                s.backup(t)
-            finally:
-                s.close()
-                t.close()
+            _backup(src, dest / "data" / name)
         else:
             _copy(src, dest / "data" / name)
     originals = []
@@ -209,17 +222,40 @@ def export(dest, *, data=None, home=None, config=None, roots=None, live=False, m
     return manifest
 
 
-def _conflicts(src, dst):
-    """src 里的文件在 dst 已有、内容（大小或时间）不同的。"""
-    out = []
-    files = [src] if src.is_file() else [p for p in src.rglob("*") if p.is_file()]
-    for f in files:
-        t = dst / f.relative_to(src) if src.is_dir() else dst
-        if t.exists():
-            a, b = f.stat(), t.stat()
-            if (a.st_size, int(a.st_mtime)) != (b.st_size, int(b.st_mtime)):
-                out.append(t)
-    return out
+def _same_file(src, dst, a, b):
+    if S_ISLNK(a.st_mode) and S_ISLNK(b.st_mode):
+        return os.readlink(src) == os.readlink(dst)
+    if not (S_ISREG(a.st_mode) and S_ISREG(b.st_mode)) or a.st_size != b.st_size:
+        return False
+    # 同样大小、同样时间戳也可能是不同内容；分块比，不把原文整份读进内存。
+    with src.open("rb") as left, dst.open("rb") as right:
+        for chunk in iter(lambda: left.read(64 * 1024), b""):
+            if chunk != right.read(len(chunk)):
+                return False
+        return not right.read(1)
+
+
+def _import_copies(src, dst, *, replace=False):
+    """列出要拷的（源、目标、是否需留底）；合并已有目录，跳过内容相同的文件。"""
+    try:
+        b = dst.lstat()
+    except FileNotFoundError:
+        yield src, dst, False
+        return
+    if not replace:
+        a = src.lstat()
+        if S_ISLNK(b.st_mode) and not S_ISLNK(a.st_mode):
+            try:
+                b = dst.stat()      # 目标用软链接把这一处放在别处：跟过去比，合并进链接指向的地方，链接留着
+            except OSError:
+                pass                # 断链、成环：照冲突处理
+        if S_ISDIR(a.st_mode) and S_ISDIR(b.st_mode):
+            for child in sorted(src.iterdir()):
+                yield from _import_copies(child, dst / child.name)
+            return
+        if _same_file(src, dst, a, b):
+            return
+    yield src, dst, True
 
 
 def import_(src, *, data=None, home=None, config=None, force=False, log=sys.stdout):
@@ -237,17 +273,24 @@ def import_(src, *, data=None, home=None, config=None, force=False, log=sys.stdo
     pairs = [(src / "data" / n, data / n) for n in manifest["plan"]["take"]]
     pairs += [(src / "home" / r, home / r) for r in manifest["originals"]]
     pairs += [(src / "config" / n, config / n) for n in manifest["config"]]
-    clash = [d for s, d in pairs if s.name == "engram.db" and d.exists()]
-    clash += [c for s, d in pairs if s.name != "engram.db" and s.exists() for c in _conflicts(s, d)]
+    copies = [item for s, d in pairs if os.path.lexists(s)
+              for item in _import_copies(s, d, replace=s.name == "engram.db")]
+    clash = [d for _, d, conflict in copies if conflict]
     if clash and not force:
         raise SystemExit("目标已有、内容不同的（--force 会先改名留底）：\n" + "\n".join(f"  {c}" for c in clash))
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    targets = {d for _, d, _ in copies}
     for c in clash:
-        c.rename(c.with_name(f"{c.name}.before-import-{stamp}"))
-        print(f"留底：{c} → {c.name}.before-import-{stamp}", file=log)
-    for s, d in pairs:
-        if s.exists():
-            _copy(s, d)
+        name = f"{c.name}.before-import-{stamp}"
+        backup = c.with_name(name)
+        suffix = 1
+        while backup in targets or os.path.lexists(backup):
+            suffix += 1
+            backup = c.with_name(f"{name}-{suffix}")
+        c.rename(backup)
+        print(f"留底：{c} → {backup.name}", file=log)
+    for s, d, _ in copies:
+        _copy(s, d)
     got = counts(data / "engram.db")
     diff = {k: (v, got.get(k)) for k, v in manifest["counts"].items() if got.get(k) != v}
     if diff:

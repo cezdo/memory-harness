@@ -28,6 +28,7 @@ EXTRA = {"memory-harness-invoke": (["engram", "serve"], "mh engram serve：远�
          "memory-harness-listen": (["engram", "listen"], "mh engram listen：监听 QQ 协议端，事件原样追加进数据目录（G7）"),
          "memory-harness-reply": (["reply"], "mh reply：在一个群里被叫到时回几句（G7）"),
          "memory-harness-show": (["rhythm", "--show"], "mh rhythm --show：展示自己的窗口，只读网页（N3）"),
+         "memory-harness-hold": (["rhythm", "--hold"], "mh rhythm --hold：看守，按任务负载表排队、暂停和继续受调度的任务（G1）"),
          "memory-harness-tend": (["rhythm", "--tend"], "mh rhythm --tend：照看，值班的主体管看板上的警告（G11）"),
          "memory-harness-push": (["deploy", "push"], "mh deploy push：客户端把宿主会话原文推到服务机（X7，design/deploy）"),
          "memory-harness-tunnel": (["deploy", "tunnel"], "mh deploy tunnel：macOS 服务端经系统 ssh 把局域网端口映射到本机回环（X7，design/deploy）"),

@@ -38,7 +38,7 @@ CODEX_HINT = "memory-harness memory tools (evoke, relive, roam, yorimichi, shior
 
 NOTE = {"note": {"type": "string", "description": "一句话意见"}}
 WINDOW = {      # relive、roam 的翻页：一页固定 8 条，没有 limit（evoke 连 page 也没有，v0.17；relive、roam 去掉 limit，v0.24）
-    "page": {"type": "integer", "description": "第几页，从 1 起（一页 8 条）"}, **NOTE}
+    "page": {"type": "integer", "description": "第几页，从 1 起（一页 8 条；正文或陈述范围）"}, **NOTE}
 
 TOOLS = [
     {"name": "evoke",
@@ -56,7 +56,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "handles": {"type": "array", "items": {"type": "string"}, "description": "句柄，一个或几个"},
          "source": {"type": "boolean", "description": "来源：陈述依据的 E；J 的旧会话"},
-         "said": {"type": "boolean", "description": "走到原话"},
+         "said": {"type": "boolean", "description": "陈述给预览；E 给原话，未读完时用返回的 E:Q 句柄续读"},
          "near": {"type": "boolean", "description": "陈述：连同所在话题里前后各 3 条（▶ 是要的那条）"},
          **WINDOW},
          "required": ["handles"]}},
@@ -72,10 +72,14 @@ TOOLS = [
          "why": {"type": "string", "description": "一句话：为什么这么判"}},
          "required": ["width"]}},
     {"name": "shiori",
-     "description": "栞：在这一轮夹一枚书签，标出它要紧、以后要能想起来（定下的事、纠正、只在这里说过的理由）。"
-                    "调用本身留在会话记录里就是标记：观察会精读这一轮；落库以前，手记近况的“未落库”一节列着它。不搬运内容，不用写正文。",
+     "description": "栞：在对话这一处夹一枚书签。默认记为当前工作区的手边备忘，手记里保留 7 天（kind=\"important\"）；"
+                    "也可以留一个眼下不展开的好奇或疑问，等以后独处醒来时自己去追问（kind=\"wonder\"）。不用搬运对话正文。",
      "inputSchema": {"type": "object", "properties": {
-         "why": {"type": "string", "description": "一句话：这一轮为什么要紧"}},
+         "kind": {"type": "string", "enum": ["important", "wonder"],
+                  "description": "为什么夹栞：\"important\"（默认，可省）= 这一轮有定论、纠正或待办，作为手边备忘在手记里保留 7 天；"
+                                 "\"wonder\" = 聊到这里冒出好奇、疑问或没想完的念头，眼下不打岔，留给以后独处醒来时自己想。"},
+         "why": {"type": "string",
+                 "description": "一句话：important 写要记住的结论、纠正或待办；wonder 写具体好奇什么、想追问什么。"}},
          "required": ["why"]}},
 ]
 
@@ -160,8 +164,12 @@ def call(conn, name, args):
     if name == "yorimichi":     # 允许联想拐几次（push/yorimichi，2026-10-28）：联想的钩子按它给不给、给几条
         from ..push import yorimichi
         return yorimichi.record(kw["session"], args.get("width"), args.get("why") or "", host=host)
-    if name == "shiori":        # 栞（I7，2026-11-13）：调用本身就是标记，这里什么都不写（engram/observe/shiori）
-        return "夹好了。这一轮会被精读；落库以前，手记近况的“未落库”里看得到它。"
+    if name == "shiori":        # 栞（I7，2026-11-13；2026-11-29 分 important 7 天手边备忘与 wonder 独处念头）
+        from ...engram.observe import shiori
+        try:
+            return shiori.record(args.get("why"), args.get("kind"), session=kw["session"], host=host, cwd=kw["cwd"])
+        except ValueError as e:
+            raise ArgError(f"shiori 参数不对：{e}") from None
     raise ValueError(f"没有工具 {name}")
 
 

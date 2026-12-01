@@ -82,13 +82,20 @@ class _Inotify:
 def commands(server, roots, home=None, skip=None):
     """→ 要跑的命令（列表的列表）：先在服务机上建好目录，再逐个 rsync。skip：root → 相对它、这次不推的路径（空会话）。"""
     home = Path(home or Path.home())
-    roots = [Path(r) for r in roots if Path(r).is_dir()]
-    if not roots:
+    dirs = [Path(r) for r in roots if Path(r).is_dir()]
+    # 单独点名的文件（来源模块的 ORIGINALS，如 agy 的 conversation_summaries.db）：连同 SQLite 的 -wal、-shm 推到同一处
+    files = [Path(r) for r in roots if Path(r).is_file()]
+    if not dirs and not files:
         return []
-    rels = [str(r.relative_to(home)) for r in roots]
-    mk = ["ssh", *SSH.split()[1:], server, "mkdir -p " + " ".join(rels)]
-    return [mk] + [["rsync", "-a", *[f"--exclude=/{x}" for x in sorted((skip or {}).get(r, ()))],
-                    "-e", SSH, f"{r}/", f"{server}:{rel}/"] for r, rel in zip(roots, rels)]
+    rels = [str(r.relative_to(home)) for r in dirs]
+    frels = [str(f.parent.relative_to(home)) for f in files]
+    mk = ["ssh", *SSH.split()[1:], server, "mkdir -p " + " ".join(dict.fromkeys(rels + frels))]
+    out = [mk] + [["rsync", "-a", *[f"--exclude=/{x}" for x in sorted((skip or {}).get(r, ()))],
+                   "-e", SSH, f"{r}/", f"{server}:{rel}/"] for r, rel in zip(dirs, rels)]
+    for f, rel in zip(files, frels):
+        side = [str(x) for x in (f.with_name(f.name + "-wal"), f.with_name(f.name + "-shm")) if x.exists()]
+        out.append(["rsync", "-a", "-e", SSH, str(f), *side, f"{server}:{rel}/"])
+    return out
 
 
 def _skip(roots, log):

@@ -117,3 +117,18 @@ quiet = []                                       # 不当“查不到的词”�
 # [[show.entries]]                              # 入口：name、url、note
 # [[show.hosts]]                                # 机器：name、note；写了 os（linux / mac / windows）的会被量占用，别的机器加 ssh 别名
 # [[show.paths]]                                # 东西都在哪：name、path、note
+
+# [load]                                        # 任务负载表（rhythm/hold.py）：本账户受调度，看守（mh rhythm --hold）按 match 认进程树，先到先得排队
+# external = ["me"]                             # 只读的账户：负载记进状态（mh quota），不调度
+# unregistered_mb = 2048                        # 本账户里不在任务树下、RSS 超过它的进程先只记（数据目录 holds-unregistered.jsonl）
+# ignore = "llama-server|-m mh "                # 常驻服务、宿主不算未注册
+# [load.tasks.build]                            # 任务名：match 认命令行（匹配上的进程连同下面整棵树算一个任务）；note、measured、checkpoints 给人看
+# match = '(^|/)(cargo|xcodebuild|gradlew)( |$)'
+# checkpoints = "一棵进程树跑完"
+# [load.tasks.llm]                              # 没有 match：在 Python 里 with hold.held("llm"): 自己排队，每项后 hold.checkpoint()
+# unload = true                                 # 和它冲突的任务拿到时，先卸掉 [show].local_model 上装着的模型；照看在它被挡时不用本地模型
+# detect = "router"                             # 直接调 router 的会话：看守替它拿高优先级的票，排着的冲突任务往后排
+# idle_minutes = 5                              # 模型空闲这么久就撤票
+# [[load.conflicts]]                            # 哪几个不能一起跑；case 指向案例。没写的互不挡；同名写两遍表示同名的也互挡
+# tasks = ["build", "llm"]
+# case = "某日：编译和模型抢内存"

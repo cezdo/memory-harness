@@ -6,17 +6,17 @@ import json
 import os
 import subprocess
 import uuid
-from datetime import datetime
 from pathlib import Path
 
 from ....engram import store
+from ....engram.invoke import claude_auth
 from ....synapse.hosts import mcp_command, python
 from .. import confine
 
 NAME = "claude"
 REPO = Path(__file__).resolve().parents[4]
 MODEL = "claude-opus-5-5"
-TOOLS = ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent"]
+TOOLS = ["Read", "Grep", "Glob", "Bash", "Write", "Edit", "Agent", "WebSearch", "WebFetch"]
 RESUME_BYTES = 3_000_000           # 上一段会话的记录超过这么大就另开一段（续接要把整段重新读进来；没调过，按真实成本再定）
 WRITES = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
@@ -39,15 +39,10 @@ def hooks(repo=REPO):
 
 
 def home(base=None):
-    """配置目录（数据目录下 claude-self-home）：认证指向原来的，设置和 MCP 每次照代码重写，不开自动记忆。
+    """配置目录（数据目录下 claude-self-home）：设置和 MCP 每次照代码重写，不开自动记忆；认证在 launch 里（invoke.claude_auth）。
     采集读它的 projects/（observe sources/claude.SELF_ROOT），会话因此进记忆，工作区按 cwd 认成 self。"""
     h = Path(base or store.HOME / "claude-self-home")
     h.mkdir(parents=True, exist_ok=True)
-    cred = h / ".credentials.json"
-    if not cred.is_symlink():
-        if cred.exists():
-            cred.rename(cred.with_name(f".credentials.json.stale-{int(datetime.now().timestamp())}"))
-        cred.symlink_to(Path.home() / ".claude/.credentials.json")
     (h / "settings.json").write_text(json.dumps({"autoMemoryEnabled": False, "hooks": hooks()}, ensure_ascii=False, indent=1))
     mcp = mcp_command(["env", f"PYTHONPATH={REPO}", python(), "-m", "mh.synapse.pull.mcp"])   # 装了 relay 就经常驻服务（X10）
     (h / "mcp.json").write_text(json.dumps({"mcpServers": {"mh": {
@@ -85,7 +80,7 @@ def launch(root, text, session, resumed, logs):
             "--mcp-config", str(h / "mcp.json"), "--strict-mcp-config", "--add-dir", str(Path.home()),
             "--output-format", "stream-json", "--verbose"]
     args += ["--resume", session] if resumed else ["--session-id", session]
-    env = confine.env(dict(os.environ, CLAUDE_CONFIG_DIR=str(h)), logs)
+    env = confine.env(claude_auth(dict(os.environ, CLAUDE_CONFIG_DIR=str(h)), h), logs)
     with open(text) as stdin, open(Path(logs) / "run.jsonl", "w") as out, open(Path(logs) / "run.err", "w") as err:
         return subprocess.Popen(confine.wrap(args, root, logs, [h, Path.home() / ".claude/.credentials.json"]), stdin=stdin, stdout=out, stderr=err, cwd=root, env=env, start_new_session=True)
 

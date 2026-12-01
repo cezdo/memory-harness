@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from . import Claude, Codex, DeepSeek, DshWeb, call, catalog, relink
+from . import Claude, Codex, DeepSeek, DshWeb, call, catalog, claude_auth, claude_token, relink
 
 
 def datetime_at(hour):
@@ -50,6 +50,16 @@ class InvokeTest(unittest.TestCase):
         relink(cred, main)
         self.assertEqual(json.loads(main.read_text())["claudeAiOauth"]["accessToken"], "new")
         self.assertTrue(cred.is_symlink())
+
+    def test_claude_auth(self):
+        d = self.a.parent
+        key, home = d / "claude.key", d / "home"
+        home.mkdir()
+        key.write_text("sk-ant-oat01-abc\ndef\n")            # 终端折行带进来的换行：去掉
+        env = claude_auth({"A": "1"}, home, key)
+        self.assertEqual(env, {"A": "1", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-abcdef"})
+        self.assertFalse((home / ".credentials.json").is_symlink())   # 有令牌就不碰凭据文件
+        self.assertEqual(claude_token(d / "none.key"), "")
 
     def test_allowed(self):
         w = DshWeb("m", port=39005, box=self.a.parent / "box", allow=lambda c: c.startswith("count "))

@@ -69,6 +69,7 @@ def main():
                                        "skeleton --workspace … --root … --file … --section … --placements …：按文件申请骨架（--dry-run 预览）；"
                                        "tree [工作区] [--short]：只读导出工作区的挂线树（不给工作区列汇总）；"
                                        "feedback T<入口> --name …|--topic … --reason … --model …：主会话直写的反馈（会话入口）；"
+                                       "feedback T<入口>:S<n> --text … --reason … --model …：陈述的反馈（新写一条取代，句柄不变）；"
                                        "serve：远端调用的服务端，代跑只能在这台机器上跑的模型定义（实例配置 [invoke]）；"
                                        "listen：监听 QQ 协议端，事件原样追加进数据目录（实例配置 [listen]）；"
                                        "listen --backfill：补录断线期间缺的消息（默认只统计，--write 才写）")
@@ -82,6 +83,7 @@ def main():
     eg.add_argument("--short", action="store_true", help="tree：只列日期和名字，不带主题摘要")
     eg.add_argument("--name", help="feedback：改好的名字")
     eg.add_argument("--topic", help="feedback：改好的主题")
+    eg.add_argument("--text", help="feedback：改好的陈述正文（句柄写 T…:S…）")
     eg.add_argument("--holder", default="我", help="feedback：谁说的（默认“我”）")
     eg.add_argument("--backfill", action="store_true", help="listen：补录断线期间缺的消息，不常驻")
     eg.add_argument("--write", action="store_true", help="listen --backfill：真的写进文件（默认只统计）")
@@ -111,6 +113,7 @@ def main():
     rh.add_argument("--tidy", action="store_true", help="跑整理循环（维护手记推送的项目现状、检查……），memory-harness-tidy.service 跑它")
     rh.add_argument("--show", action="store_true", help="展示自己的窗口：只读网页“此刻的我”，打开时现编，memory-harness-show.service 跑它")
     rh.add_argument("--tend", action="store_true", help="照看：值班的主体管看板上的警告，memory-harness-tend.service 跑它；--once 只醒一次（强制给主体送心跳）")
+    rh.add_argument("--hold", action="store_true", help="看守：按任务负载表 [load] 认进程树、排队、暂停和继续，memory-harness-hold 跑它")
     rh.add_argument("--once", action="store_true", help="只跑一轮就退出")
     rh.add_argument("--round", action="store_true", help="常驻循环起的子进程：不拿锁跑一轮，还忙退出码 3（X9）")
     rh.add_argument("--register", nargs="*", metavar="服务", help="常驻服务按这个平台（systemd / launchd）生成，看和装着的差在哪；"
@@ -126,7 +129,7 @@ def main():
     gt = sub.add_parser("relive", help="按句柄读记忆（同 MCP 工具 relive）")
     gt.add_argument("ks", nargs="*", metavar="句柄")
     gt.add_argument("--source", action="store_true", help="来源：陈述依据的 E，J 的旧会话记录和同一段会话现在的话题")
-    gt.add_argument("--said", action="store_true", help="原话：陈述、E 沿出处走到原话")
+    gt.add_argument("--said", action="store_true", help="陈述给原话预览；E 给原话，长段用返回的续读句柄")
     gt.add_argument("--near", action="store_true", help="陈述：连同所在话题里前后各 3 条")
     gt.add_argument("--recall", nargs="?", const="all", default=None, metavar="N|all",
                     help="历史：all 或数字 N")
@@ -147,7 +150,7 @@ def main():
     sub.add_parser("backfill", help="补足迹：form 内部的拉取（2026-10-20 以前没记的）补成 use，回复里的〖〗认出引用了哪条记忆（调 Jev）；可以重复跑")
     sub.add_parser("mcp", help="常驻的 MCP 服务：各会话的 mh-relay 经数据目录下 run/mcp.sock 连进来，库连接和读视图缓存全机一份（memory-harness-mcp 服务跑它）")
     top.add_parser("reply", help="回复：在实例配置 [reply] 的群里被叫到时回几句（常驻，memory-harness-reply 服务跑它）")
-    qa = top.add_parser("quota", help="额度查询（只读；部署自己接，公开包不带）")
+    qa = top.add_parser("quota", help="余力：各家额度（部署自己接，公开包不带）和本机的占用（任务负载表）")
     qa.add_argument("names", nargs="*", help="只看这几家")
     qa.add_argument("--json", action="store_true")
     qa.add_argument("--wait", action="store_true", help="只看一家：用完了就打印要等到的 unix 秒，没用完打印 0，读不到打印 -1")
@@ -264,12 +267,20 @@ def main():
                 print(f"再观察的申请 {rid}：{len(keys)} 段会话，排进队列")
         elif args.action == "feedback":
             from .engram import form as eform
-            target = eform.handle_of(args.args[0])
-            if not target.startswith("T") or not target[1:].isdigit() or not args.model:
-                raise SystemExit("现在只接会话入口（T 编号），要给 --model")
-            new = eform.feedback_entry(conn, estore.main_operator(conn, args.model), int(target[1:]), args.reason or "",
-                                       name=args.name, topic=args.topic, holder=args.holder)
-            print(f"反馈：{target} → T{new}")
+            m = re.fullmatch(r"(?:L\d+:)?T(\d+):S(\d+)", args.args[0].strip())
+            if m:                                   # 陈述：L3:T5:S2 或 T5:S2，给 --text
+                if not args.model or not args.text:
+                    raise SystemExit("陈述的反馈要给 --text 和 --model")
+                new = eform.feedback_statement(conn, estore.main_operator(conn, args.model), int(m.group(1)), int(m.group(2)),
+                                               args.text, args.reason or "", holder=args.holder)
+                print(f"反馈：{args.args[0]} → 陈述 {new}（句柄不变）")
+            else:
+                target = eform.handle_of(args.args[0])
+                if not target.startswith("T") or not target[1:].isdigit() or not args.model:
+                    raise SystemExit("只接会话入口（T 编号）或陈述（T…:S…），要给 --model")
+                new = eform.feedback_entry(conn, estore.main_operator(conn, args.model), int(target[1:]), args.reason or "",
+                                           name=args.name, topic=args.topic, holder=args.holder)
+                print(f"反馈：{target} → T{new}")
         elif args.action == "requests":
             for to in (args.args or estore.LAYERS):
                 for r in estore.requests(conn, to, "all"):
@@ -342,6 +353,9 @@ def main():
             print(-1 if w is None else w)
         else:
             print(json.dumps(qs, ensure_ascii=False, indent=1) if args.json else quota.text(qs))
+            if not args.json:
+                from .rhythm import hold
+                print("\n占用：\n" + hold.text())
     elif args.cmd == "rhythm":
         from . import rhythm
         from .rhythm import register
@@ -357,6 +371,9 @@ def main():
         if args.show:
             from .rhythm.show import serve
             serve.serve(log=log)
+        elif args.hold:
+            from .rhythm import hold
+            hold.watch(log=log)
         elif args.tend:
             from .rhythm import tend
             if args.once:

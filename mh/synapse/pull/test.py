@@ -2,6 +2,7 @@
 数据照 form 的测试造（假模型），旧系统导入的 J 手写一条。python3 -m unittest mh.synapse.pull.test
 """
 import json
+import os
 import re
 
 from ...engram import store as st
@@ -50,6 +51,15 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
     def _uses(self):
         return self.conn.execute("SELECT o.inputs, d.* FROM use_detail d JOIN occurrence o ON o.id=d.occurrence "
                                  "WHERE d.session='t' ORDER BY o.id").fetchall()
+
+    def test_layers_shares_entry_snapshot(self):
+        from unittest.mock import patch
+        from ...engram import form
+        with patch.object(form, "entries", wraps=form.entries) as entries:
+            layers = pull.Layers(self.conn)
+        entries.assert_called_once_with(self.conn)
+        self.assertEqual(layers.where("T1"), "L1:T1")
+        self.assertTrue(layers.stmts)
 
     def test_switched_off_like_missing(self):
         """/no-observe 以后，已经形成的也读不到，和没有一样（审查 05，2026-10-28）：直接给话题、陈述（会话里的、线里的）、E 的句柄，
@@ -226,6 +236,20 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
             self.assertEqual(pull._cap(list("abcde"), 5), ["c", "d", "（还有 1 条：下一页 page=3）"])
         finally:
             pull._WIN.reset(tok)
+
+    def test_range_beyond_page(self):
+        """一段陈述超过一页：只给前一页，末尾写出接着读的范围（self 用一用 2026-11-15）。"""
+        n = pull.SHOW
+        got = pull.relive(self.conn, [f"T1:S1-S{n + 3}"], **self.kw)
+        self.assertIn(f"接着读：L1:T1:S{n + 1}-S{n + 3}", got)
+        self.assertIn(f"接着读：L1:T1:S{n + 1}", pull.relive(self.conn, [f"T1:S1-S{n + 1}"], **self.kw))
+        self.assertNotIn("接着读", pull.relive(self.conn, ["T1:S1-S2"], **self.kw))
+        self.assertNotIn("接着读", pull.relive(self.conn, [f"T1:S1-S{n}"], **self.kw))
+        second = pull.relive(self.conn, [f"T1:S1-S{n + 3}"], page=2, **self.kw)        # 段落也认 page（self 用一用 2026-11-29）
+        self.assertIn(f"L1:T1:S{n + 1}", second)
+        self.assertNotIn("L1:T1:S1 ", second)
+        self.assertNotIn("接着读", second)
+        self.assertIn("翻过", pull.relive(self.conn, [f"T1:S1-S{n + 3}"], page=3, **self.kw))
 
     def test_grain_and_window_in_use(self):
         """grain=T 不给陈述，记进足迹；evoke、relive 都不认 limit（v0.17、v0.24），relive 只翻页。"""
@@ -622,7 +646,8 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         head = pull._head(L, "T2")
         self.assertIn("（2026-09-11，0 条陈述）", head)
         self.assertEqual(head.count("\n"), 1)
-        self.assertIn("挂线待审视：晚到的 E", head)
+        self.assertIn("挂线待审视：这段对话后来补进了晚到的内容", head)
+        self.assertNotIn("E9", head)                            # v0.46：E 号不给读的人
         self.assertNotIn("feedback", head)                      # v0.36：feedback 工具撤了，不再指过去
 
     def test_status_kernel(self):
@@ -723,6 +748,47 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         with mock.patch.object(A, "QUIET", frozenset({"静音词"})):
             self.assertEqual(A.missing(data, toks, "近况 周防 高通滤波器 特事特办 主循环 静音词", lookup), ["周防", "主循环"])
 
+    def test_said_original_continuation_through_mcp(self):
+        from unittest.mock import patch
+        size, page = pull.SAID_CHUNK, pull.SAID_CHUNK * pull.SHOW
+        original = ("甲" * (size - 1)) + "\n" + ("乙" * page) + "尾句"
+        event = f"E{self.e[0]}"
+
+        def request(handle, said=False):
+            result = mcp.handle(self.conn, {"id": 1, "method": "tools/call", "params": {
+                "name": "relive", "arguments": {"handles": [handle], "said": said, "session": "t", "cwd": "/w"}
+            }})["result"]
+            self.assertFalse(result["isError"])
+            text = result["content"][0]["text"]
+            self.assertEqual(text, self._uses()[-1]["shown"])
+            return text
+
+        def pieces(text):
+            return [m.group(1) for m in re.finditer(r"\[U1\]（第 \d+–\d+ 字，共 \d+ 字） ([甲乙尾句\n]{1,%d}?)(?=\n\[|\n（|\n</)" % size, text)]
+
+        segments = [("U1", (1, "U1"), original), ("A2", (2, "A2"), "短段")]
+        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""}):       # 在宿主会话里跑测试时，足迹不记到外层会话上
+            with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), "丙" * size), ("A2", (2, "A2"), "短段")]):
+                whole = request(event, True)                             # 几段加起来超过一个片段：一页给完
+                self.assertIn("[A2] 短段", whole)
+                self.assertNotIn("原话未读完", whole)
+            with patch.object(pull, "_said_segments", return_value=segments):
+                first = request(event, True)
+                self.assertNotIn("[A2] 短段", first)
+                cursor = re.search(r"E\d+:Q\d+-[0-9a-f]{16}", first).group()
+                rest = request(cursor)
+                self.assertEqual("".join(pieces(first) + pieces(rest)), original)
+                self.assertIn("[A2] 短段", rest)
+                self.assertNotIn("原话未读完", rest)
+            with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), original + "改")]):
+                self.assertIn("原话已变化", request(cursor))
+            with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), None)]):
+                self.assertIn("[U1]（找不到）", request(event, True))
+
+    def test_reversed_range_and_ranges(self):
+        self.assertIn("范围终点不能小于起点", pull.relive(self.conn, ["T1:S5-S2"], session="t", cwd="/w"))
+        self.assertEqual(pull._ranges(["T1:S9", "T1:S10", "T1:S15", "T2:S16"]), "T1:S9-S10、T1:S15、T2:S16")
+
     def test_mcp(self):
         names = [t["name"] for t in mcp.handle(self.conn, {"id": 1, "method": "tools/list"})["result"]["tools"]]
         self.assertEqual(names, ["evoke", "relive", "roam", "yorimichi", "shiori"])      # v0.36 撤了 feedback，v0.41 撤了 observe-now，v0.44 加 shiori
@@ -746,6 +812,21 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
                                         "params": {"name": "evoke", "arguments": {"words": ["X 升级"], "grain": "L", "session": "t"}}})["result"]
         self.assertTrue(hidden["isError"])                          # 真带了照常报参数不对
         self.assertIn("没有参数 grain", hidden["content"][0]["text"])
+        from unittest.mock import patch
+        from ...engram.observe import shiori
+        with patch.object(shiori, "LOG", self.dir / "shiori.jsonl"):
+            ok_imp = mcp.handle(self.conn, {"id": 7, "method": "tools/call",
+                                            "params": {"name": "shiori", "arguments": {"why": "记下七天", "session": "t", "cwd": "/w"}}})["result"]
+            self.assertFalse(ok_imp["isError"])
+            self.assertIn("保留 7 天", ok_imp["content"][0]["text"])
+            ok_wnd = mcp.handle(self.conn, {"id": 8, "method": "tools/call",
+                                            "params": {"name": "shiori", "arguments": {"why": "好奇原因", "kind": "wonder", "session": "t", "cwd": "/w"}}})["result"]
+            self.assertFalse(ok_wnd["isError"])
+            self.assertIn("独处", ok_wnd["content"][0]["text"])
+            bad_kind = mcp.handle(self.conn, {"id": 9, "method": "tools/call",
+                                              "params": {"name": "shiori", "arguments": {"why": "x", "kind": "other"}}})["result"]
+            self.assertTrue(bad_kind["isError"])
+            self.assertIn("kind 是 important | wonder", bad_kind["content"][0]["text"])
 
     def test_mcp_records_host_before_collect(self):
         import os

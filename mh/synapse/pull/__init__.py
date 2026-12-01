@@ -20,6 +20,7 @@ relive 只给一层（2026-10-19）：这个节点本身、它的直接下一层
 """
 import contextvars
 import functools
+import hashlib
 import json
 import math
 import re
@@ -31,7 +32,7 @@ from ...engram.store import absent
 from .. import track
 from . import retrieve, structure, vector
 
-VERSION = "v0.44"        # v0.8 换库：读新库，get 只给一层，一次最多 SHOW 条；v0.9 句柄定成话题线 L3、话题 T5、陈述 L3:S1；
+VERSION = "v0.47"        # v0.8 换库：读新库，get 只给一层，一次最多 SHOW 条；v0.9 句柄定成话题线 L3、话题 T5、陈述 L3:S1；
                          # v0.10 只给主要内容（来源、原话、历史另取），新的优先，旧 J 只进联想；
                          # v0.11 句柄带归属（话题 L3:T5、陈述 L3:T5:S1，陈述按会话编号），陈述是最小单位：带 source、said、recall 时
                          # 不重复正文，陈述的 recall 给写出的时间和现在在不在；
@@ -72,6 +73,10 @@ VERSION = "v0.44"        # v0.8 换库：读新库，get 只给一层，一次�
                          #        现状里一条理的名字或别名时，页首提一行（_c_hits）。取了哪条 C 记进足迹（cognition），是“主会话采用”的痕迹
                          # 挂线待审视只标出来，不再叫主会话用 feedback 改挂（那个工具本来也改不了挂线）
                          # v0.44 MCP 加 shiori（2026-11-13，runbook I7）：“我”夹栞，调用本身是标记，服务不写东西
+                         # v0.45 shiori 与精读解耦（2026-11-29）：分 important（默认，7 天手边备忘）与 wonder（留给独处追问），写 shiori.jsonl
+                         # v0.46 一段陈述超过一页写出“接着读”、段落句柄认 page；挂线待审视只说有晚到的内容、不列 E 号，结构页不重复（2026-11-29，self 用一用）
+                         # v0.47 原话长段给续读句柄 E…:Q…，不再每段截到 400 字；范围终点小于起点、目录和结构页没读正文都写明，下一页
+                         # 编号不连续时分段全列（公开 PR #1 移植，2026-12-01）
 SHOW = 8                 # 一次最多展示几条（2026-10-19：实验里最多六到八条）
 CONTEXT = 3              # relive 一条陈述：前后各给几条（v0.13）
 EVOKE_PAGE = (6, 8)      # evoke 一页至少、至多几条（v0.17，2026-10-27）
@@ -114,9 +119,9 @@ class Layers:
 
     def __init__(self, conn):
         self.stamp = stamp(conn)
-        pool = form.pool(conn)
-        self.nodes = dict(pool)
-        for sid, e in form.entries(conn).items():
+        entries = form.entries(conn)
+        self.nodes = form.pool(conn, entry_rows=entries)
+        for sid, e in entries.items():
             self.nodes.setdefault(sid, e)                      # 还没挂上线的会话入口也能取到
         self.kids = defaultdict(list)
         for nid, n in self.nodes.items():
@@ -368,11 +373,25 @@ def _span(hs):
     return hs[0]
 
 
+REVIEW = "挂线待审视：这段对话后来补进了晚到的内容，挂的线是补进之前定的"
+
+
+def _ranges(hs):
+    """几条陈述句柄 → 连着的各写成一段（见 _span），不连着的用“、”分开，每一段都是能单独读的句柄。"""
+    runs = []
+    for h in hs:
+        if runs and _span(runs[-1] + [h]) != runs[-1][0]:
+            runs[-1].append(h)
+        else:
+            runs.append([h])
+    return "、".join(_span(r) for r in runs)
+
+
 def _head(L, nid):
     n = L.nodes[nid]
     head = f"[{L.where(nid)}] {n['name']}（{_entry_day(n)}{_mark(L, nid)}，{len(n.get('items', []))} 条陈述）：{n['topic']}"
     if n.get("review"):          # 中间插入留下的标记（v0.23）：这条挂线形成时没看到后来补进的内容，用到时由你带着新内容再看
-        head += f"\n挂线{n['review']}"
+        head += "\n" + REVIEW       # 只说有晚到的内容；E 号留在库里给整理那边（v0.46，self 用一用 2026-11-29：读的人拿 E 号没用）
     return head
 
 
@@ -397,7 +416,7 @@ def show_node(L, nid, recall=None, conn=None, start=0):
             out.append(f"（第 {p} 页没有了：一共 {len(items)} 条）")
         rest = [L.stmts[it["id"]]["h"] for it in items[start + size:start + 2 * size]]
         if rest:
-            out.append(f"接着读：{_span(rest)}")
+            out.append(f"接着读：{_ranges(rest)}")
         if recall is not None and conn is not None:
             out += _entry_history(conn, n, recall)
         return "\n".join(out), {"session_entry": [n["row"]], "form_record": [it["id"] for it in page]}
@@ -512,7 +531,7 @@ def _turn_name(conn, t):
 
 def _show_sections(L, nid, secs):
     """目录一行一节：第几轮、类型、这一节的陈述（连着的写成一段，读它就是 relive 这个句柄）。一次给全（用户 2026-11-19）。"""
-    out = [_head(L, nid) + "（陈述多，先给目录：relive 某一节的句柄读它）"]
+    out = [_head(L, nid) + "（陈述多，先给目录，未读取陈述正文；用目录句柄接着读）"]
     lines = []
     for k, ids in secs:
         hs = [L.stmts[i]["h"] for i in ids]
@@ -528,13 +547,13 @@ def _show_structure(L, nid, items, got, secs):
     act, d = got
     hs = [L.stmts[it["id"]]["h"] for it in items]
     seq = lambda i: hs[i - 1].rsplit(":", 1)[-1] if 1 <= i <= len(hs) else f"?{i}"
-    out = [_head(L, nid) + "（陈述多，先给这段对话的结构：问题、方向、证据、判断、遗留；括号里是来自哪几条陈述）"]
+    out = [_head(L, nid) + "（陈述多，先给这段对话的结构：问题、方向、证据、判断、遗留；括号里是来自哪几条陈述；未读取陈述正文）"]
     out += structure.render(d, seq)
     if secs:
         toc, _ = _show_sections(L, nid, secs)
-        out += ["", "目录（relive 某一节的句柄读陈述）："] + toc.split("\n")[1:]
+        out += ["", "目录（relive 某一节的句柄读陈述）："] + [x for x in toc.split("\n")[1:] if x != REVIEW]   # 头只给一次
     else:
-        out.append(f"接着读：{_span(hs[:_WIN.get()[0]])}")
+        out.append(f"接着读：{_ranges(hs[:_WIN.get()[0]])}")
     return "\n".join(out), {"session_entry": [L.nodes[nid]["row"]], "act": [act]}
 
 
@@ -598,11 +617,13 @@ def show_stmt(conn, L, sid, h, source=False, said=False, recall=None, section=0,
         else:
             name, shown = secs[section]
     if shown:
+        if said:
+            out.append("以下是原话预览；用对应的 E 句柄带 said 读原话。")
         lines = []     # 按 form 写下的顺序给（10-27：原来按编号排，相关的被挤出第一页，和足迹按顺序记的那页也对不上）
         seen = set()   # said 在陈述上只给原话的位置和开头，同一段只给一次；全文 relive 那条 E 带 said（v0.19）
         got = {r["id"]: r for r in conn.execute(f"SELECT * FROM event WHERE id IN ({','.join('?' * len(shown))})", shown)}
         rs = [got[e] for e in shown if e in got]
-        line = lambda r: f"- E{r['id']}{_speaker(r)} {r['text']}" + ("".join(f"\n    {x}" for x in _said(conn, r, brief=seen)) if said else "")
+        line = lambda r: f"- E{r['id']}{_speaker(r)} {r['text']}" + ("".join(f"\n    {x}" for x in _said_preview(conn, r, seen)) if said else "")
         by = None if files else _by_clause(conn, row["text"], rs)
         if by:
             for cl, members in by:
@@ -665,11 +686,11 @@ def _speaker(r):
 SAID_HEAD = 40           # 陈述带 said 时每段原话给多少字（v0.19）
 
 
-def _said(conn, ev, brief=None):
+def _said_segments(conn, ev):
     """E 的出处一路到原话：几轮一起观察的写“轮:段落”，轮号是这一轮在整段会话里的序号（ordinal + 1，observe 的
     deep_rough_read.turn_blocks 这样编），不是观察窗口里的第几轮；旧版本逐轮的只写段落，就是 E 的 turn 那一轮。"""
     if absent(ev["turn"]):
-        return ["（没有出处）"]
+        return [("", None, "（没有出处）")]
     base = conn.execute("SELECT source, session FROM turn_detail WHERE occurrence=?", (ev["turn"],)).fetchone()
     out, cache = [], {}
     for seg in json.loads(ev["segments"]):
@@ -680,18 +701,54 @@ def _said(conn, ev, brief=None):
             r = base and conn.execute("SELECT occurrence FROM turn_detail WHERE source=? AND session=? AND ordinal=?",
                                       (base["source"], base["session"], int(n) - 1)).fetchone()
             if not r:
-                out.append(f"[{seg}]（找不到这一轮）")
+                out.append((seg, None, "（找不到这一轮）"))
                 continue
             t = r[0]
         segs = cache.setdefault(t, show.segments(conn, t, ev["born"]))
         text = segs.get(label)
-        if brief is not None:      # 目录：位置加开头；前面给过的这一段只写位置
-            key = (t, label)
-            out.append(f"[{seg}]" + ("（同上）" if key in brief else " " + (_head_of(text) if text else "（找不到）")))
-            brief.add(key)
+        out.append((seg, (t, label), text))
+    return out or [("", None, "（没有出处）")]
+
+
+def _said_preview(conn, ev, seen):
+    out = []
+    for seg, key, text in _said_segments(conn, ev):
+        if key is None:
+            out.append((f"[{seg}]" if seg else "") + text)
+        else:
+            out.append(f"[{seg}]" + ("（同上）" if key in seen else " " + (_head_of(text) if text else "（找不到）")))
+            seen.add(key)
+    return out
+
+
+SAID_CHUNK = 400         # 原话一个片段最多多少字；一页最多 SHOW 个片段
+_RAW = re.compile(r"E(\d+):Q(\d+)-([0-9a-f]{16})", re.IGNORECASE)
+
+
+def _said_page(conn, ev, continuation=None):
+    segs = _said_segments(conn, ev)
+    fingerprint = hashlib.sha256(json.dumps(segs, ensure_ascii=False).encode()).hexdigest()[:16]
+    index = 0
+    if continuation:
+        index, expected = continuation
+        if expected != fingerprint:
+            return ["原话已变化，请从该事件重新读。"]
+    chunks = []
+    for seg, key, text in segs:
+        if key is None or not text:
+            chunks.append((f"[{seg}]" if seg else "") + (text if key is None else "（找不到）"))
             continue
-        out.append(f"[{seg}] " + (text[:400] + ("…" if len(text) > 400 else "") if text else "（找不到）"))
-    return out or ["（没有出处）"]
+        for start in range(0, len(text), SAID_CHUNK):
+            end = min(start + SAID_CHUNK, len(text))
+            label = f"[{seg}]" if len(text) <= SAID_CHUNK else f"[{seg}]（第 {start + 1}–{end} 字，共 {len(text)} 字）"
+            chunks.append(label + " " + text[start:end])
+    if index >= len(chunks):
+        return ["没有这一段续读，请从该事件重新读。"]
+    end = index + SHOW
+    out = chunks[index:end]
+    if end < len(chunks):
+        out += [f"（原话未读完，还剩 {len(chunks) - end} 个片段；接着读：E{ev['id']}:Q{end}-{fingerprint}）"]
+    return out
 
 
 def _head_of(text):
@@ -699,14 +756,14 @@ def _head_of(text):
     return one[:SAID_HEAD] + ("…" if len(one) > SAID_HEAD else "")
 
 
-def show_event(conn, L, eid, source=False, said=False):
+def show_event(conn, L, eid, source=False, said=False, continuation=None):
     r = conn.execute("SELECT * FROM event WHERE id=?", (eid,)).fetchone()
     if r is None or eid in L.events_hidden:                  # 关着观察的会话里的 E 和没有一样（审查 05）
         return f"E{eid}：没有这一条", {}
     t = conn.execute("SELECT started FROM occurrence WHERE id=?", (r["turn"],)).fetchone() if not absent(r["turn"]) else None
     out = [f"[E{eid}]（{_day(t[0] if t else '')}）{_speaker(r)}{r['text']}"]
-    if source or said:
-        out += ["原话："] + _said(conn, r)
+    if source or said or continuation:
+        out += ["原话："] + _said_page(conn, r, continuation)
     return "\n".join(out), {"event": [eid]}
 
 
@@ -756,21 +813,29 @@ _S = re.compile(r"(?:(?:[Ll]|l-)(?:\d+|\?):)?(?:[Tt]|s-)(\d+):[Ss](\d+)(?:-[Ss]?
 _S_LINE = re.compile(r"(?:[Ll]|l-)(\d+):[Ss](\d+)(?:-[Ss]?(\d+))?")                        # v0.9–v0.10 按线编的序号，接旧句柄
 
 
+def _page_span(m):
+    """一段陈述 S<lo>-S<want> 这一页给哪几条 → (起, 止)：一页 SHOW 条，page=p 从第 p 页起（self 用一用 2026-11-29：段落加 page=2
+    还回第一页）；翻过了头，起 > 止，什么也不给。"""
+    size, p = _WIN.get()
+    lo = int(m.group(2))
+    want = int(m.group(3) or lo)
+    start = lo + (p - 1) * size if m.group(3) else lo
+    return start, min(want, start + size - 1)
+
+
 def resolve(L, h):
     """句柄 → (种类, 值)。名字要逐字对上而且只有一个才取（话题、线、骨架），否则列出候选，不猜。"""
     h = h.strip()
     m = _S.fullmatch(h)
     if m:
-        tid, lo = int(m.group(1)), int(m.group(2))
-        hi = min(int(m.group(3) or lo), lo + _WIN.get()[0] - 1)  # 一段最多一页
+        tid, (lo, hi) = int(m.group(1)), _page_span(m)          # 一段最多一页，page 往后翻
         k = L.t_session.get(tid)
         cur = L.by_session.get(k) if k else None
         at = L.where(cur) if cur else f"L?:T{tid}"
         return "stmts", [(f"{at}:S{i}", L.sat.get((k, i)) if k else None) for i in range(lo, hi + 1)]
     m = _S_LINE.fullmatch(h)
     if m:
-        line, lo = int(m.group(1)), int(m.group(2))
-        hi = min(int(m.group(3) or lo), lo + _WIN.get()[0] - 1)
+        line, (lo, hi) = int(m.group(1)), _page_span(m)
         return "stmts", [(f"L{line}:S{i}", L.at.get((line, i))) for i in range(lo, hi + 1)]
     m = _H.fullmatch(h)
     if m:
@@ -886,6 +951,24 @@ def relive(conn, handles, said=False, recall=None, session="", purpose="interact
         _WIN.reset(tok)
 
 
+def _bounds(h):
+    """一段陈述的句柄 → (起, 止)。"""
+    m = _S.fullmatch(h.strip()) or _S_LINE.fullmatch(h.strip())
+    return int(m.group(2)), int(m.group(3) or m.group(2))
+
+
+def _range_rest(h, v):
+    """一段陈述超过一页时 resolve 只给前一页；剩下的写出接着读的范围，不悄悄截掉（self 用一用 2026-11-15：要 S32-S41 只回来 S32-S39，没看出少了两条）。"""
+    m = _S.fullmatch(h.strip()) or _S_LINE.fullmatch(h.strip())
+    if not m or not m.group(3) or not v:
+        return ""
+    last, want = int(v[-1][0].rsplit(":S", 1)[1]), int(m.group(3))
+    if want <= last:
+        return ""
+    head = v[-1][0].rsplit(":S", 1)[0]
+    return f"{head}:S{last + 1}" + (f"-S{want}" if want > last + 1 else "")
+
+
 def _window_query():
     """不是第 1 页才记进足迹。"""
     p = _WIN.get()[1]
@@ -897,11 +980,13 @@ def _relive(conn, handles, said, recall, session, purpose, cwd, note, source, fi
     source：来源（陈述的 E、J 的旧会话记录和同一段会话现在的话题）；said：E 走到原话；recall：历史。"""
     L = layers(conn)
     out, ins = [], defaultdict(list)
+    raw = said
     attrs = source or said or files or recall is not None
     round_metas = _round_metas(conn, session, "relive") if (source or said or files) else []
     sections = {}
     for h in handles:
-        kind, v = resolve(L, h)
+        raw_match = _RAW.fullmatch(h.strip())
+        kind, v = ("raw", raw_match) if raw_match else resolve(L, h)
         cid = _c_of(conn, h) if kind in ("missing", "j") and not h.strip().isdigit() else None   # C8，或理、事的名字（v0.43）
         if cid is not None and (kind == "missing" or _C.fullmatch(h.strip())):
             text, got = show_c(conn, L, cid)
@@ -930,7 +1015,17 @@ def _relive(conn, handles, said, recall, session, purpose, cwd, note, source, fi
                 for k2, xs in g.items():
                     got[k2] += xs
             text = "\n".join(parts) if not attrs else "\n\n".join(parts)
+            if not v:
+                lo, hi = _bounds(h)
+                text = f"{h}：范围终点不能小于起点" if hi < lo else f"{h}：这一页已经翻过这一段的末尾"
+            rest = _range_rest(h, v)
+            if rest:
+                text += f"\n接着读：{rest}"
+        elif kind == "raw":
+            raw = True
+            text, got = show_event(conn, L, int(v[1]), continuation=(int(v[2]), v[3].lower()))
         elif kind == "event":
+            raw = raw or source
             text, got = show_event(conn, L, v, source, said)
         elif kind == "j":
             text, got = show_j(conn, L, v, recall, source)
@@ -948,7 +1043,7 @@ def _relive(conn, handles, said, recall, session, purpose, cwd, note, source, fi
               {"relive": {"handles": list(handles), "said": said, "source": source, "recall": recall, **({"files": True} if files else {}),
                           **({"near": True} if near else {}),
                           **_window_query()}},
-              text, dict(ins), session=session, purpose=purpose, cwd=cwd, note=note, raw=said, host=host,
+              text, dict(ins), session=session, purpose=purpose, cwd=cwd, note=note, raw=raw, host=host,
               meta={"sections": sections} if sections else None)
     return text
 

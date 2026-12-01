@@ -97,6 +97,7 @@ DSH_TEST = Path(_dir(_tools["dsh_test"])) if _tools.get("dsh_test") else None   
 INVOKE = _D.get("invoke", {})                            # 远端调用：listen、token、remote（invoke/serve.py）
 LISTEN = _D.get("listen", {})                            # 监听 QQ 协议端：ssh、remote、local、token_file（observe/listen.py）
 SHOW = _D.get("show", {})                                # 展示自己的窗口：listen、allow、local_model、入口、机器、路径（rhythm/show）
+LOAD = _D.get("load", {})                                # 任务负载表：任务、冲突（rhythm/hold.py，G1 2026-11-30）
 REVIEW_URL = _D.get("review", {}).get("url", "")             # 给用户看的预览站入口：发布的页面链接不进记录（form 去掉，2026-11-04）
 VECTOR = _D.get("vector", {})                            # 检索面的向量一路：url、key_file（synapse/pull/vector.py）；没配就只有字面
 

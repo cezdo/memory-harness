@@ -219,6 +219,9 @@ def compile(ws, home=None):
     ref = reflex.section(cfg["reflex"])
     if ref:                          # 稳定的在前：反射比近况的其余节都稳（环境级 + 本工作区）
         parts += [*ref, ""]
+    marks = _shiori(ws)
+    if marks:
+        parts += [SHIORI_HEAD, *marks, ""]
     parts += ["### 目录", *_dirs(repo, cfg["notes"])]
     wts = _worktrees(repo)
     if wts:
@@ -229,9 +232,6 @@ def compile(ws, home=None):
     dirty = [x.split(None, 1)[1].split(" -> ")[-1] for x in _run(["git", "-c", "core.quotepath=false", "status", "--porcelain"], repo).splitlines() if x.strip()]
     parts += ["", "### 没提交的改动"] + ([f"- {len(dirty)} 个文件（可能是别的会话做到一半）：" + "、".join(dirty[:DIRTY])
                                          + ("……" if len(dirty) > DIRTY else "")] + _dirty_sources(repo, dirty[:DIRTY * 3], ws) if dirty else ["- 没有"])
-    marks = _shiori(ws)
-    if marks:
-        parts += ["", "### 未落库（夹了栞、还没形成陈述；形成了就不再列）", *marks]
     svc = services(cfg["services"], repo)
     if svc:
         parts += ["", "### 服务", *svc]
@@ -288,27 +288,35 @@ def _dirty_sources(repo, files, ws):
         return []
 
 
+SHIORI_HEAD = "### 手边备忘（近 7 天夹的栞）"
+
+
 def _shiori(ws, conn=None):
-    """未落库（I7 shiori，2026-11-13）：从库里的轮次派生，夹了栞、还没产出陈述的，一轮一行；读库出任何错都不给这一节。"""
+    """手边备忘（I7 shiori，2026-11-29 改为近 7 天 RAM 级工作集）：当前工作区近 7 天夹的 important 栞，已形成话题的带 L:T 句柄。"""
     try:
         from .. import library
         from ...engram.observe import shiori
-        from .recent import HOST
+        from .recent import HOST, short
         own = conn is None
         conn = conn or library()
         try:
-            rows = shiori.pending(conn, ws)
+            rows = shiori.recent(conn, ws)
         finally:
-            if own:
+            if own and conn is not None:
                 conn.close()
     except Exception:
         return []
     out = []
     for r in rows:
-        said = _cut(" ".join((r["user"] or "").split()), 40)
-        why = f"：{_cut(r['why'], 60)}" if r["why"] else ""
-        out.append(f"- {(r['started'] or '')[5:16].replace('T', ' ')} · {HOST.get(r['source'], r['source'])} · "
-                   f"第 {r['ordinal'] + 1} 轮（{r['session'][:8]}）{why}；你说：{said}")
+        t = shiori._parse_ts(r.get("time", ""))
+        when = f"{t.astimezone():%m-%d %H:%M}" if t else (r.get("time") or "")[5:16].replace("T", " ")
+        why = _cut(r["why"], 100)
+        if r.get("handle"):
+            out.append(f"- {when} · {why}（{r['handle']}）")
+        else:
+            src, ses = r.get("source") or "", r.get("session") or ""
+            where = HOST.get(src, src) + (f"（{short(ses)}）" if ses else "")
+            out.append(f"- {when} · {where} · {why}" if where else f"- {when} · {why}")
     return out
 
 
@@ -397,16 +405,24 @@ def _given(part, drop):
     return "\n".join([part.splitlines()[0], *(l[2:] for l in keep)]) if keep else None
 
 
+def _refresh_shiori(body, marks):
+    """把编好的近况里的手边备忘（及旧版未落库）换成此刻最新的 marks：刚夹完栞下一次开会话立即可见。"""
+    secs = [p for p in re.split(r"\n\n(?=### )", body) if not p.startswith((SHIORI_HEAD, "### 未落库"))]
+    if marks:
+        block = "\n".join([SHIORI_HEAD, *marks])
+        idx = 1 if secs and secs[0].startswith("### 反射") else 0
+        secs.insert(idx, block)
+    return "\n\n".join(secs).strip()
+
+
 def read(ws, home=None, host=None, conn=None):
     """手记推送用：编好的项目现状，带编好的时刻，去掉这个宿主自己给了的节（HOST_GIVES）；没有就返回 ""。"""
     got = _read_stamped((home or _out()) / f"{ws}.md")
     if not got:
         return ""
     at, body = got
-    if home is None and "### 未落库" not in body:
-        marks = _shiori(ws, conn=conn)
-        if marks:
-            body += "\n\n" + "\n".join(["### 未落库（夹了栞、还没形成陈述；形成了就不再列）", *marks])
+    if home is None:
+        body = _refresh_shiori(body, _shiori(ws, conn=conn))
     drop = HOST_GIVES.get(host, ())
     if drop:
         body = "\n\n".join(filter(None, (_given(p, drop) for p in re.split(r"\n\n(?=### )", body)))).strip()
@@ -415,7 +431,7 @@ def read(ws, home=None, host=None, conn=None):
 
 def fallback(ws, conn=None):
     """没有手写 workspace-status/<工作区>.md（或还没编出 status/<工作区>.md）的工作区：
-    照常送达环境级反射（I9）和该工作区的未落库栞（I7），不再因缺手写近况源而丢失（2026-11-19）。"""
+    照常送达环境级反射（I9）和该工作区的手边备忘栞（I7），不再因缺手写近况源而丢失（2026-11-19）。"""
     if not ws:
         return ""
     from .. import reflex
@@ -433,7 +449,7 @@ def fallback(ws, conn=None):
             parts.append("\n".join(ref))
         marks = _shiori(ws, conn=conn)
         if marks:
-            parts.append("\n".join(["### 未落库（夹了栞、还没形成陈述；形成了就不再列）", *marks]))
+            parts.append("\n".join([SHIORI_HEAD, *marks]))
         return f"## 近况（{ws}）\n\n" + "\n\n".join(parts) if parts else ""
     finally:
         if own and conn is not None and hasattr(conn, "close"):

@@ -23,7 +23,7 @@ from ...engram import store
 
 # 记忆在形成，也算在脑海中：钩子、MCP 写的（11-09 用 strace 跑一段短会话实测，加上读代码）
 MIND = ("engram.db", "engram.db-wal", "engram.db-shm", "events", "kernel", "run", "assoc-cache-engram",
-        "yorimichi.jsonl", "observe-switch.jsonl", "observe.wake")
+        "yorimichi.jsonl", "shiori.jsonl", "observe-switch.jsonl", "observe.wake")
 SCRATCHPAD = "草稿"                  # 这次醒来日志目录里的草稿纸（start 建好）
 SCRATCH = ("/tmp", "/var/tmp", str(Path.home() / ".cache"))
 MAC = sys.platform == "darwin"

@@ -13,6 +13,8 @@ from ...store import HOME
 SELF_ROOT = HOME / "agy-self-home"
 ROOTS = [Path.home() / ".gemini/antigravity-cli", Path.home() / ".gemini/antigravity-acp",
          Path.home() / ".gemini/antigravity", SELF_ROOT]
+# 迁移只带这几样（mh/deploy/migrate.py）：目录里另有本机的 bin/、令牌、mcp/、settings.json，带过去会和新机器上装的 agy 冲突（X7，2026-11-26）
+ORIGINALS = ("brain", "conversations", "conversation_summaries.db")
 _USER_REQUEST = re.compile(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", re.S)
 _META_TAGS = re.compile(r"<(ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>.*?</\1>\s*", re.S)
 _INJECTED = re.compile(r"<memory-harness>.*?</memory-harness>\s*", re.S)   # ACP 下 Zeron 加在用户输入前的联想（synapse/hosts/agy acp-prompt）

@@ -18,7 +18,7 @@ import json
 import re
 
 from ..invoke import Claude, Codex
-from . import label, shiori
+from . import label
 from .label import relayed
 
 # 预览的 Operator 定义；Sol 经隔离的 codex exec，low，工具调用结果作废。
@@ -201,11 +201,6 @@ def parse(output, turns):
             used, used_turns = used + s["chars"], used_turns + n
         else:
             s["how"] = "粗读"
-    marks = {t["ordinal"] + 1 for t in turns if shiori.marked(_field(t, "tools"))}
-    for s in groups:                   # 夹了栞的轮（I7）：所在的组程序定成精读，在兜底之后、不占精读的份额
-        got = [k for k in range(s["from"], s["to"] + 1) if k in marks and k not in s["hidden"]]
-        if got and not s.get("program"):
-            s["how"], s["shiori"] = "精读", got
-    covered ={k for s in groups for k in range(s["from"], s["to"] + 1)}
+    covered = {k for s in groups for k in range(s["from"], s["to"] + 1)}
     return groups, {"total": total, "precise": used, "precise_turns": used_turns, "order": order,
                   "missing": [k for k in size if k not in covered], "outside": sorted(set(outside))}

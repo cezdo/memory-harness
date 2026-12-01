@@ -14,7 +14,7 @@ MODULES = [
     "mh.synapse.track.test", "mh.synapse.push.test", "mh.engram.elevate.test",
     "mh.synapse.hosts.codex.test", "mh.synapse.hosts.agy.test",
     "mh.synapse.hosts.unplug.test", "mh.rhythm.self.hosts.codex_test",
-    "mh.rhythm.self.hosts.dsh_test",
+    "mh.rhythm.self.hosts.dsh_test", "mh.deploy.test", "mh.rhythm.hold_test",
 ]
 
 with tempfile.TemporaryDirectory(prefix="mh-tests-") as tmp:

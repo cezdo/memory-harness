@@ -17,7 +17,8 @@
 2026-11-25 到 11-26（X8，tmp/deep-read-cost/：重放 12 组，效果不差，输出量和 dsh 相当）：
 - 精读 deepseek-api-deep：DeepSeek 官方 API 上的 deepseek-flash，high，不加 system、不带工具，提示词里不再有字数命令那句；
   高峰时段（周一到周五 UTC 01–04、06–10）不发，留到谷价（invoke.DeepSeek.wait）。OpenCode Go 的周额度被 dsh 主会话用完过。
-2026-11-26 起（先回退，OpenCode Go 订阅到期再迁回官方 API 看看）：精读回到 deepseek-oc-web-deep，经 [invoke.remote] 交给客户端。
+2026-11-26 到 11-28（先回退，OpenCode Go 订阅到期再迁回官方 API 看看）：精读回到 deepseek-oc-web-deep，经 [invoke.remote] 交给客户端。
+2026-11-28 起（OpenCode Go 额度用完）：精读回到 deepseek-api-deep。
 补丁在 patches/：极简层（关掉记忆工具等，dsh-minimal）、模型与推理档位（dsh-web）、粗读的 bare 预设（dsh-rough）。
 补丁的内容进隔离标记，改了就是新的 Operator。
 """

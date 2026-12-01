@@ -757,6 +757,30 @@ class FormTest(unittest.TestCase):
         small = {k: v for k, v in pool.items() if k in ("L1", "T0", "T1")}
         self.assertIn(["甲"], form.line_words(small, "L1")["lists"])
 
+    def test_feedback_statement(self):
+        """陈述的反馈（2026-11-29）：给出改好的正文，新写一条取代现在那条，句柄 S 序号不变、依据照抄，form 不重做；
+        再反馈取代的是新的那条；没给正文、没有这一条的拒绝。"""
+        a = self._session("s1", "2026-10-17T08:00:00Z")
+        self._run(self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL], ["挂到：新线 X 升级｜为什么：新的目标"]))
+        me = st.main_operator(self.conn, "m")
+        with self.assertRaises(ValueError):
+            form.feedback_statement(self.conn, me, 1, 1, "", "漏了理由")
+        with self.assertRaises(ValueError):
+            form.feedback_statement(self.conn, me, 1, 99, "改好的", "没有这条")
+        seq, at, _ = form.statement_seq(self.conn)
+        k = next(k for k, _ in at)
+        old = at[(k, 1)]
+        new = form.feedback_statement(self.conn, me, 1, 1, "改好的第一条", "漏了理由")
+        seq, at, _ = form.statement_seq(self.conn)
+        self.assertEqual((at[(k, 1)], seq[new]), (new, 1))
+        rows = {r["id"]: r for r in self.conn.execute("SELECT * FROM form_record WHERE id IN (?, ?)", (old, new))}
+        self.assertEqual(rows[new]["refs"], rows[old]["refs"])
+        pa = self.conn.execute("SELECT born FROM form_record WHERE id=?", (old,)).fetchone()[0]
+        self.assertEqual(form.record(self.conn, pa)[2][0]["text"], "改好的第一条")
+        again = form.feedback_statement(self.conn, me, 1, 1, "再改一次", "措辞")
+        self.assertEqual(form.replacements(self.conn)[old], again)
+        self.assertEqual(form.units(self.conn, self.now), [])                # form 不重判
+
     def test_feedback_attach(self):
         """挂线的反馈：改挂到新线或已有的线，新写一条挂线，原来的留着；按会话更正工作区以后，入口和新线都算到更正后的工作区。"""
         from unittest import mock
@@ -947,6 +971,101 @@ class FormTest(unittest.TestCase):
         self._run(fakes)
         self._run(fakes)
         self.assertEqual([(r[0], r[1][1], r[2]) for r in form.redo(self.conn)], [("pack", "s1", {"timeout": 3})])
+
+    def _assert_batch_skips_exhausted(self, step):
+        a = self._session("stuck", "2026-10-17T08:00:00Z")
+        b = self._session("ready", "2026-10-17T09:00:00Z")
+        failures = [TimeoutError("超时")] * form.MAX_FAILURES
+        pack_a = PACK.format(a=a[0], b=a[1])
+        first = self._fakes(failures if step == "pack" else [pack_a],
+                            failures if step == "label" else [LABEL],
+                            failures if step == "attach" else [])
+        for _ in failures:
+            self._run(first, limit=1)
+        self.assertEqual([(s, u[1]) for s, u, _ in form.redo(self.conn)], [(step, "stuck")])
+        second = self._fakes([PACK.format(a=b[0], b=b[1])], [LABEL], ["挂到：新线 后续｜为什么：新的目标"])
+        self._run(second, limit=1)
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT session FROM session_entry e JOIN attachment a ON a.entry=e.id")],
+                         ["ready"])
+        return a
+
+    def test_batch_skips_exhausted_pack(self):
+        a = self._assert_batch_skips_exhausted("pack")
+        st.request(self.conn, st.MAIN, "form", {"event": [a[0]], "level": ["unit"]}, "重新整理",
+                   st.main_operator(self.conn, "m"))
+        self.conn.commit()
+        self._run(self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL],
+                              ["挂到：新线 重做｜为什么：新的目标"]), limit=1)
+        self.assertEqual(form.redo(self.conn), [])
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT session FROM session_entry e JOIN attachment a ON a.entry=e.id ORDER BY e.id")],
+                         ["ready", "stuck"])
+
+    def test_batch_skips_exhausted_label(self):
+        self._assert_batch_skips_exhausted("label")
+
+    def test_batch_skips_exhausted_attach(self):
+        self._assert_batch_skips_exhausted("attach")
+
+    def test_batch_keeps_pending_label_after_exhausted_repack(self):
+        a = self._session("s1", "2026-10-17T08:00:00Z")
+        self._run(self._fakes([PACK.format(a=a[0], b=a[1])], [TimeoutError("超时")]))
+        late = self._late(a[0])
+        self._session("s2", "2026-10-17T09:00:00Z")
+        failures = [TimeoutError("超时")] * form.MAX_FAILURES
+        # 旧 pack 仍有效，重做尝试用尽不能抹掉它还可以做的下游工作。
+        for _ in failures:
+            u = form.units(self.conn, self.now)[0]
+            self.assertEqual((u["unit"][1], u["redo"]), ("s1", True))
+            form.store_pack(self.conn, form.operator(self.conn, "pack")[0], u, "", {},
+                            "", {}, "TimeoutError('超时')", form.history(self.conn), "new_text")
+        fakes = self._fakes([], [LABEL], ["挂到：新线 可继续｜为什么：新的目标"])
+        self._run(fakes, limit=1)
+        self.assertFalse(fakes["pack"].prompts)
+        self.assertNotIn(late, form.history(self.conn).packed)
+        self.assertEqual([r[0] for r in self.conn.execute("SELECT session FROM session_entry")], ["s1"])
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM attachment").fetchone()[0], 1)
+
+    def test_batch_continues_same_session_after_exhausted_attach(self):
+        a = self._session("s1", "2026-10-17T08:00:00Z")
+        failures = [TimeoutError("超时")] * form.MAX_FAILURES
+        first = self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL], failures)
+        for _ in failures:
+            self._run(first, limit=1)
+        b = self._more("s1", "2026-10-17T08:00:00Z")[0]
+        tail = f"名字：回退\n主题：加回退\n### 陈述1\n{U}要加回退。\n来源：E{b}\n"
+        fakes = self._fakes([tail], [LABEL], ["挂到：新线 回退｜为什么：新的目标"])
+        self._run(fakes, limit=1)
+        self.assertEqual((len(fakes["pack"].prompts), len(fakes["label"].prompts),
+                          len(fakes["attach_lines"].prompts)), (1, 1, 1))
+
+    def test_empty_pack_finishes_without_downstream_in_same_run(self):
+        self._session("s1", "2026-10-17T08:00:00Z")
+        fakes = self._fakes(["  无\n"], [LABEL], ["挂到：新线 不该出现｜为什么：新的目标"])
+        self.assertEqual(self._run(fakes, limit=1), (1, 0))
+        self.assertEqual([s for s, m in fakes.items() if m.prompts], ["pack"])
+        for table in ("form_record", "session_entry", "attachment"):
+            self.assertEqual(self.conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+        self.assertEqual(form.units(self.conn, self.now), [])
+        self.assertEqual(self._run(self._fakes(), limit=1), (0, 0))
+
+    def test_repack_updates_empty_status_in_both_directions(self):
+        a = self._session("s1", "2026-10-17T08:00:00Z")
+        unit = ("dsh", "s1", a[0])
+        self._run(self._fakes(["无"], [LABEL], ["挂到：新线 不该出现｜为什么：新的目标"]))
+        self.assertIn(unit, form.history(self.conn).empty)
+        late = self._late(a[0])
+        record = PACK.format(a=f"{a[0]}、E{late}", b=a[1])
+        nonempty = self._fakes([record], [LABEL], ["挂到：新线 现在有记录｜为什么：新的目标"])
+        self._run(nonempty, limit=1)
+        self.assertNotIn(unit, form.history(self.conn).empty)
+        self.assertEqual([s for s, m in nonempty.items() if m.prompts],
+                         ["pack", "induce", "label", "attach_lines", "structure"])
+        self._late(a[1])
+        empty = self._fakes(["无"], [LABEL], ["挂到：新线 不该出现｜为什么：新的目标"])
+        self.assertEqual(self._run(empty, limit=1), (1, 0))
+        self.assertEqual([s for s, m in empty.items() if m.prompts], ["pack"])
+        self.assertIn(unit, form.history(self.conn).empty)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM session_entry").fetchone()[0], 1)
 
     def test_capacity_retries_then_recovers(self):
         a = self._session("s1", "2026-10-17T08:00:00Z")

@@ -584,9 +584,33 @@ def relink(cred, main):
         cred.symlink_to(main)
 
 
+CLAUDE_KEY = Path.home() / ".config/memory-harness/claude.key"
+
+
+def claude_token(key=None):
+    """长期令牌（`claude setup-token` 生成，放实例配置目录的 claude.key）；没有就是空串。
+    去掉所有空白：从终端复制时会在折行处带进换行，CLI 会拒绝（11-27 实测，第 80 字符处）。"""
+    try:
+        return "".join(Path(key or CLAUDE_KEY).read_text().split())
+    except OSError:
+        return ""
+
+
+def claude_auth(env, home, key=None):
+    """给隔离目录里的 claude 认证：有长期令牌就放进环境变量 CLAUDE_CODE_OAUTH_TOKEN，不碰凭据文件；
+    没有才把凭据链回主凭据（relink）。macOS 的凭据在钥匙串里、按配置目录各存一条，主目录那份文件根本不存在，
+    链接链不过去：11-27 服务搬到 macOS 后 self 两次叫醒都是 Not logged in，所以 macOS 上要有长期令牌。
+    长期令牌只有推理权限，读不了额度（quota 另从主凭据读）。"""
+    token = claude_token(key)
+    if token:
+        return {**env, "CLAUDE_CODE_OAUTH_TOKEN": token}
+    relink(Path(home) / ".credentials.json", Path.home() / ".claude/.credentials.json")
+    return env
+
+
 class Claude:
-    """Claude（默认 Sonnet），经本机 claude -p；与 Codex 同样的隔离：独立的 CLAUDE_CONFIG_DIR，里面只有指向原认证的
-    符号链接，不读全局设置、CLAUDE.md、自动记忆和 MCP；不给任何工具；不留会话文件。"""
+    """Claude（默认 Sonnet），经本机 claude -p；与 Codex 同样的隔离：独立的 CLAUDE_CONFIG_DIR，认证见 claude_auth，
+    不读全局设置、CLAUDE.md、自动记忆和 MCP；不给任何工具；不留会话文件。"""
     timeout = TURN_TIMEOUT
     home = HOME / "claude-home"
     isolation = "claude-home-v1"
@@ -603,8 +627,7 @@ class Claude:
         if INVOKE.get("forward") and not getattr(self, "_local", False):
             return _forward(self, "__call__", prompt)
         self.home.mkdir(parents=True, exist_ok=True)
-        relink(self.home / ".credentials.json", Path.home() / ".claude/.credentials.json")
-        env = dict(os.environ, CLAUDE_CONFIG_DIR=str(self.home))
+        env = claude_auth(dict(os.environ, CLAUDE_CONFIG_DIR=str(self.home)), self.home)
         with tempfile.TemporaryDirectory(prefix="mh-claude-") as tmp:
             p = subprocess.run(
                 ["claude", "-p", "--model", self.model, "--tools", "", "--system-prompt", self.system, "--setting-sources", "",

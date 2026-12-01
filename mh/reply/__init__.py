@@ -39,7 +39,7 @@ from ..engram.store.instance import _D, _dir
 CFG = _D.get("reply", {})
 LOG = HOME / "reply-log.jsonl"
 SYSTEM = HOME / "reply-system.md"            # 拼好的系统提示（人设 + 规则），内容不变就不重写，codex 按路径读
-RULES = Path(__file__).parent / "prompts" / "reply-v0.3.md"   # 11-01 v0.3：长度和语气有起伏
+RULES = Path(__file__).parent / "prompts" / "reply-v0.4.md"   # 12-01 v0.4：语义未变/重复强调不复读
 MERGE_QUIET, MERGE_MAX = 3, 8
 SEND_GAP = 1.2
 MAX_PARTS = 3
@@ -87,6 +87,11 @@ def segment_start(times, now, day_hour=7, gap=1800):
             break
         start, prev = i, times[i]
     return start
+
+
+def has_text(message):
+    """消息里有没有实质文字（纯表情、纯图片、纯语音不算；活跃窗口下这类不单独触发一轮回复）。"""
+    return any(s.get("type") == "text" and (s.get("data") or {}).get("text", "").strip() for s in (message or ()))
 
 
 def called(event, self_id, names, mine):
@@ -359,9 +364,26 @@ class Reply:
         uid = str(e.get("user_id"))
         mine = e.get("post_type") == "message_sent" or uid == str(self.self_id)
         self.member[uid] = sender.get("card") or sender.get("nickname") or uid
-        m = {"id": mid, "chat": list(chat), "time": e.get("time") or time.time(), "user_id": uid,
+        msg_segs = e.get("message") or []
+        msg_time = e.get("time") or time.time()
+        if mine:
+            # 刚由本进程发出并预先入队的本地占位记录，收到真实 message_sent 时原地换成真实 message_id，不重复记一条
+            sent_text = text_of(msg_segs)
+            with self.cv:
+                for prev in self.history.get(chat, ()):
+                    if prev.get("local") and text_of(prev["message"]) == sent_text and abs(msg_time - prev["time"]) < 60:
+                        old_id = prev["id"]
+                        prev["id"] = mid
+                        prev["time"] = msg_time
+                        prev.pop("local", None)
+                        self.by_id.pop(old_id, None)
+                        self.by_id[mid] = prev
+                        self.mine.discard(old_id)
+                        self.mine.add(mid)
+                        return
+        m = {"id": mid, "chat": list(chat), "time": msg_time, "user_id": uid,
              "card": sender.get("card", ""),
-             "nick": sender.get("nickname", ""), "message": e.get("message") or []}
+             "nick": sender.get("nickname", ""), "message": msg_segs}
         if mine:
             self.mine.add(mid)
             if (n := self.notes.pop(text_of(m["message"]), None)):
@@ -381,7 +403,7 @@ class Reply:
                 p = self.pending.setdefault(chat, {"at": time.time(), "who": set()})
                 p["who"].discard("proactive")
                 p["who"].add(uid)
-            elif chat[0] == "group" and chat not in self.pending and self.live(chat, uid):
+            elif chat[0] == "group" and chat not in self.pending and self.live(chat, uid) and has_text(m["message"]):
                 log(f"接着聊：{self.who(uid)}（{uid}）{text_of(m['message'])[:40]}")
                 p = self.pending.setdefault(chat, {"at": time.time(), "who": set()})
                 p["who"].add(uid)
@@ -389,6 +411,20 @@ class Reply:
             elif chat[0] == "group" and chat not in self.pending:
                 self.proactive(chat)
             self.cv.notify()
+
+    def _record_sent(self, chat, parts):
+        """发出回复后立刻记进本会话历史，不等协议端回传 message_sent（避免下一轮生成看不到刚才这句而复读）。"""
+        now = time.time()
+        uid = str(self.self_id)
+        for i, part in enumerate(parts):
+            mid = f"local-{time.time_ns()}-{i}"
+            m = {"id": mid, "chat": list(chat), "time": now, "user_id": uid,
+                 "card": "", "nick": "", "message": [{"type": "text", "data": {"text": part}}], "local": True}
+            if (n := self.notes.pop(part, None)):
+                m["note"] = n
+            self.history.setdefault(chat, deque(maxlen=HISTORY)).append(m)
+            self.by_id[mid] = m
+            self.mine.add(mid)
 
     def recall(self, e):
         """撤回了哪条：从记录里拿掉（编号顺延），像没说过；正在等的这次如果没有别的新消息就不回了。"""
@@ -470,7 +506,7 @@ class Reply:
         sys_text = self.write_system()
         seg = self.segment(chat)
         cue = ("没人叫你。看看你上次说话之后的这些里，有没有你真想接的；有就短短接一句，没有就只输出（不回）。" if proactive else
-               "你刚说完话，群里还在接着聊。顺着刚才的话头接一句；真插不上才输出（不回）。" if active else
+               "你刚说完话，群里又来了新消息。只有在语义或话题有新变化、或者确实有新话值得接时才回；如果只是前一句的重复、强调、补充或附和，而你刚才已经把意思回完了，只输出（不回）。" if active else
                "新消息里有人叫到了你。" if chat[0] == "group" else f"{self.who(chat[1])}在私聊你。")
         last_mine = max((i + 1 for i, m in enumerate(seg) if m["user_id"] == str(self.self_id)), default=None)
         since = seg[0]["time"] if seg else time.time()
@@ -627,7 +663,13 @@ class Reply:
             self.record({**trail, "sent": parts})
             try:
                 self.send(chat, parts)
-                self.said[chat] = time.time()        # 说完一句，开活跃窗口
+                now = time.time()
+                self.said[chat] = now                # 说完一句，开活跃窗口
+                with self.cv:
+                    self._record_sent(chat, parts)
+                    if chat in self.pending:         # 生成期间新排进来的消息重算等待，不等回传就抢发
+                        self.pending[chat]["at"] = now
+                        self.last[chat] = now
             except OSError as e:
                 log(f"发送失败：{e}")
 

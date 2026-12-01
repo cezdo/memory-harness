@@ -12,8 +12,8 @@
   留在那一轮上作历史锚点，不再交出去；form 只读新做法的 E。
 - 一批怎么排（2026-10-19）：以会话为单位，一段会话的窗口在一批里接着预览完，form 不会看到半段；新会话和再观察资源平等，
   先到先得：新会话在它可以预览的那一刻到，再观察的会话在点名范围的那一刻到（同一刻到的从新往旧）。
-- 观察：预览分出的每一组一次调用，给这几轮的全文和预览写的计划。精读 = dsh web 带 bash、只放行字数命令，high（11-25 试过
-  DeepSeek 官方 API、不带工具，11-26 回退，OpenCode Go 到期再迁回）；粗读 = 去掉全部工具，low。模型有 wait() 的（DeepSeek 官方价的高峰）
+- 观察：预览分出的每一组一次调用，给这几轮的全文和预览写的计划。精读 = DeepSeek 官方 API，high，不带工具（11-28 起；
+  11-25 试过，11-26 到 11-28 回到 dsh web 带 bash、只放行字数命令，OpenCode Go 额度用完再迁回）；粗读 = 去掉全部工具，low。模型有 wait() 的（DeepSeek 官方价的高峰）
   在高峰里不调用：这几组留着，当作还没到时间，不记 act、不算失败。路径、文件名、链接打码后给观察者，输出后换回（guard.py）。不读的不调用。
 - 不观察：用户用 /no-observe 关掉的会话（最后一次开关说了算），以及开关那一轮本身（switch/）。另有工作区级的默认：
   实例配置 [connect].unwatched 里的工作区（2026-11-07），那里的会话不预览、不读，原文照收，已经产出的 E 不动；
@@ -40,13 +40,13 @@ from ..store import instance
 from ..store import blocks
 from .. import store as st
 from ..store import NA, NOT_DONE, UNKNOWN, absent, cost, dumps, occurrence, operator as register, outcome
-from . import collect, correct as _correct, deep_rough_read, label, modes, parse, preview, switch, written_files as _written
+from . import collect, correct as _correct, deep_rough_read, label, modes, parse, preview, shiori, switch, written_files as _written
 from .label import USER_NAME
 
 PROMPTS = Path(__file__).parent / "prompts"
 # 当前的做法：步骤 → (模型定义, 提示词)，只在这里定义。提示词版本从 0.1 起：大改动加前面的数，小改动加后面的数（2026-10-17）
 CURRENT = {"preview": ("sol62", "preview-v0.6"),   # 2026-11-27 Sol 换 6.2（直接换）；2026-10-20 起 6.1 Sol low（定义名 sol），对照 tmp/preview-sonnet/
-           "deep": ("deepseek-oc-web-deep", "deep-rough-read-v0.2"),   # 2026-11-26 回到 dsh web（OpenCode Go 到期再迁回官方 API deepseek-api-deep）；11-25 走过官方 API，10-31 起 oc-web，再之前 deepseek-ark-web-deep
+           "deep": ("deepseek-api-deep", "deep-rough-read-v0.2"),   # 2026-11-28 起官方 API（OpenCode Go 额度用完，X8）；11-26–28 dsh web，11-25 官方 API，10-31 起 oc-web，再之前 deepseek-ark-web-deep
            "rough": ("terra-codex-rough", "rough-read-v0.2")}    # 2026-11-02 起 Terra（之前 10-19 起 luna-codex-rough，再之前 deepseek-ark-web-rough + deep-rough-read-v0.1）；v0.2（10-26）：原话不是中文的，提法照原文写进「」
 MODELS = {**preview.MODELS, **deep_rough_read.MODELS}
 # 预览可以用的模型，按额度轮着用（2026-10-20：有程序兜底，Sol、Sonnet 效果差不多）。先后由节律按额度给（rhythm.pick），
