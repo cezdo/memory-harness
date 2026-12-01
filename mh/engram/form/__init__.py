@@ -255,7 +255,7 @@ def _complete(h, unit):
 
 
 def _failed(h, step, unit, op):
-    return any(n >= MAX_FAILURES for n in h.fails[(step, unit, op)].values())
+    return any(n >= MAX_FAILURES for n in h.fails.get((step, unit, op), {}).values())
 
 
 # ---- 单位 ----
@@ -717,6 +717,7 @@ def store_pack(conn, op_id, u, text, written, output, meta, error, h, cause):
                           dumps({"basis": it["basis"], "quotes": it["quotes"], "files": it["files"]}),
                           dumps([x for x in pack.refs(it) if x in unknown])))
         h.ok[("pack", u["unit"])] = act
+        (h.empty.discard if items else h.empty.add)(u["unit"])  # 同一批的下游也要看到这次 pack 的结果
     conn.commit()
     return f"{result}：{err[:160]}" if result != "ok" else f"陈述 {len(items)} 条（E {len(evs)}）"
 
@@ -1408,6 +1409,46 @@ def induce_todo(conn, h, ops, session=None):
     return out
 
 
+def _pack_due(h, u, op):
+    unit = u["unit"]
+    return (("pack", unit) not in h.ok or u.get("redo")) and not _failed(h, "pack", unit, op)
+
+
+def _labeled(h, unit):
+    pa, la = h.ok.get(("pack", unit)), h.ok.get(("label", unit))
+    return pa is not None and la is not None and la >= pa
+
+
+def _label_due(h, unit, op):
+    return (("pack", unit) in h.ok and unit not in h.empty and not _labeled(h, unit)
+            and not _failed(h, "label", unit, op))
+
+
+def _attach_step(conn, workspace):
+    return "attach" if skeleton.nodes(workspace, conn) else "attach_lines"
+
+
+def _attach_exhausted(conn, h, unit, workspace, ops):
+    failed = {s for s in ("attach", "attach_lines") if _failed(h, "attach", unit, ops[s])}
+    # 只看该工作区实际会用的 Operator；没有失败时不用读骨架。
+    return bool(failed) and (len(failed) == 2 or _attach_step(conn, workspace) in failed)
+
+
+def _batchable(conn, h, u, ops):
+    """只在没有可做的步骤时让出批次。重做失败满的，旧 pack 仍可能有下游要做。"""
+    unit = u["unit"]
+    return (_pack_due(h, u, ops["pack"]) or _label_due(h, unit, ops["label"])
+            or (_labeled(h, unit) and not _complete(h, unit)
+                and not _attach_exhausted(conn, h, unit, u["session"]["workspace"], ops)))
+
+
+def _blocks_label(conn, h, unit, workspace, ops):
+    """续上的要等同会话的前一段挂好线，除非它已做完或失败满。"""
+    if _complete(h, unit) or any(_failed(h, s, unit, ops[s]) for s in ("pack", "label")):
+        return False
+    return not _labeled(h, unit) or not _attach_exhausted(conn, h, unit, workspace, ops)
+
+
 def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stderr, models=None, now=None, corpus=None):
     """跑一批（rhythm 调它）：最多 limit 个单位。pack、label 可以并行（模型调用并行，库只在主线程里写）；attach 按时间顺序一个个来。
     返回 (处理了几件, 环境错误几次)；有环境错误时这一批提前结束。"""
@@ -1420,7 +1461,7 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
     if session is None:
         auto_repack(conn, log=log)                  # pack 检查仍不合规的，form 给自己写重做申请（有上限）
     h = history(conn)
-    todo = units(conn, now, session)[:limit]
+    todo = [u for u in units(conn, now, session) if _batchable(conn, h, u, ops)][:limit]
 
     def parallel(jobs, store_one, tag):
         nonlocal done, env
@@ -1437,7 +1478,7 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
     # ① pack
     jobs = []
     for u in todo:
-        if (("pack", u["unit"]) not in h.ok or u.get("redo")) and not _failed(h, "pack", u["unit"], ops["pack"]):
+        if _pack_due(h, u, ops["pack"]):
             text, written = build_pack(conn, u, DESC.get(CURRENT["pack"][0], CURRENT["pack"][0]))
             grp = observe.groups(conn, [e["turn"] for e in u["events"]])          # 检查用，在主线程里读库
             jobs.append({"u": u, "step": "pack", "text": text, "written": written,
@@ -1458,11 +1499,12 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
     corpus = corpus or retrieve.Corpus(conn)
     jobs = []
     for u in todo:
-        pa, la = h.ok.get(("pack", u["unit"])), h.ok.get(("label", u["unit"]))
-        before = [x for (step, x) in h.ok if step == "pack" and x[:2] == u["unit"][:2] and x[2] < u["unit"][2]]
-        if any(not _complete(h, x) and not any(_failed(h, s, x, ops[s]) for s in ("pack", "label")) for x in before):
-            continue                       # 续上的要等这段会话前面的单位挂好线，才看得到原来的入口
-        if pa and (la is None or la < pa) and not _failed(h, "label", u["unit"], ops["label"]) and u["unit"] not in h.empty:
+        unit = u["unit"]
+        if _label_due(h, unit, ops["label"]):
+            before = (x for step, x in h.ok if step == "pack" and x[:2] == unit[:2] and x[2] < unit[2])
+            if any(_blocks_label(conn, h, x, u["session"]["workspace"], ops) for x in before):
+                continue                   # 续上的要等这段会话前面的单位挂好线，才看得到原来的入口
+            pa = h.ok[("pack", unit)]
             if _keep_entry(conn, u):
                 state = carry_entry(conn, u, pa, h)
                 if state is not None:
@@ -1480,17 +1522,17 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
         unit = u["unit"]
         if _complete(h, unit):
             continue                                                   # 挂好了、沿用了原来的挂线，或者整理出“无”
-        pa, la = h.ok.get(("pack", unit)), h.ok.get(("label", unit))
-        if not la or la < pa:
+        if not _labeled(h, unit):
             if _failed(h, "pack", unit, ops["pack"]) or _failed(h, "label", unit, ops["label"]):
                 continue
             break
         if st.worktree_uncertain(u["session"]["cwd"]) and (u["session"]["source"], u["session"]["session"]) not in st.SESSION_WORKSPACE:
             print(f"[挂线] {unit[1][:12]}：跳过，工作树已删、工作区待确认", file=log, flush=True)
             continue                                                   # 等模型或用户确认归类；确认前不自动挂线
-        step = "attach" if skeleton.nodes(u["session"]["workspace"], conn) else "attach_lines"
+        step = _attach_step(conn, u["session"]["workspace"])
         if _failed(h, "attach", unit, ops[step]):
             continue
+        la = h.ok[("label", unit)]
         the_pool = pool(conn)
         note = self_note(conn, u)
         if note:                                                       # self 里便签叫醒的：一张便签是一条线，程序直接挂，不问模型
