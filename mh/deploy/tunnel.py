@@ -37,6 +37,8 @@ def command(cfg):
 
 
 def main(argv):
+    if argv not in ([], ["--print"]):             # 认不得的参数（--help 也是）：别当成不带参数起隧道
+        raise SystemExit(__doc__)
     cmd = command(config())
     if not cmd:
         raise SystemExit("实例配置没有 [deploy.tunnel] 的 ssh：这台机器不需要隧道")

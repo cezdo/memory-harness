@@ -138,7 +138,8 @@ def until(conn, source, session, ordinal, started, now):
                        "WHERE d.source=? AND d.session=? AND d.ordinal=?", (source, session, ordinal + 1)).fetchone()
     if nxt and not st.absent(nxt[0]):
         return nxt[0]
-    return st.iso(now) if nxt or observe.idle(started, source, now) else None
+    over = observe.idle(started, source, now) and (source, session) not in observe.writing(conn, now)   # 下一轮可能压着没收
+    return st.iso(now) if nxt or over else None
 
 
 def backfill(conn, judge=None, limit=200, now=None):

@@ -83,6 +83,8 @@ def main():
         if args.ci:
             subprocess.run(["node", "mh/synapse/hosts/dsh/test.mjs"], cwd=root, env=env, check=True)
             subprocess.run([sys.executable, "-m", "mh", "check"], cwd=root, env=env, check=True)
+            subprocess.run([sys.executable, "-c", "from mh.rhythm.show import page; assert '此刻的我' in page()"],
+                           cwd=root, env=env, check=True)
         if args.relay:
             # Resolve rustup's active compiler before switching Cargo to the empty home.
             sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()

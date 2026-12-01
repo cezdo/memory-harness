@@ -29,6 +29,7 @@ aliases = []                                     # 另外的称呼：识别与�
 [observe]
 # rough_model = "terra-codex-rough"           # 粗读用的模型；缺省 luna-codex-rough（Luna 够用，Terra 读得更好）
 # deep_model = "sol-codex-deep"                # 精读用的模型；缺省 terra-codex-deep（Terra 够用，Sol 读得更好）；也可以 deepseek-api-deep
+# idle_minutes = {claude = 65, default = 125}  # 会话停多久算告一段落：末轮到这时才采集，随后预览；按来源点名，default 管其余（缺省如左）
 
 # chatgpt_exports = [{file = "~/exports/conversations-mh.json", cwd = "~/projects/memory-harness"}]
 # 只收显式列出的会话对象数组；cwd 指明内容归属，不按 ChatGPT 项目标签推断。

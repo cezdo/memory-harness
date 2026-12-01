@@ -63,9 +63,12 @@ class Migrate(unittest.TestCase):
         self.assertEqual(migrate.classify("tend", (*migrate.LOOPS, "self")), "stay")
 
     def test_round_trip(self):
-        old = machine(self.root / "old")
+        old = machine(self.root / "old", extra=["holds-unregistered.jsonl"])
         bundle = self.root / "bundle"
         m = migrate.export(bundle, **self.kw(*old))
+        self.assertIn("holds-unregistered.jsonl", m["plan"]["stay"])
+        self.assertFalse((bundle / "data/holds-unregistered.jsonl").exists())
+        self.assertEqual(migrate.classify("holds-unregistered.jsonl", (*migrate.LOOPS, "hold")), "take")
         self.assertEqual(m["counts"], {"t": 5})
         self.assertEqual(m["originals"], [".claude/projects"])           # 不存在的来源目录跳过
         self.assertEqual(sorted(m["config"]), ["a.key", "instance.toml"])  # 备份、客户端的 forward.toml 不带
@@ -429,22 +432,50 @@ class Push(unittest.TestCase):
         self.assertTrue(cmds[0][-1].endswith("mkdir -p .claude/projects"))
         self.assertEqual(cmds[1][-2:], [f"{home}/.claude/projects/", "server:.claude/projects/"])
         self.assertNotIn("--delete", cmds[1])                         # 服务机上别的文件不碰
+        self.assertIn("--exclude=/*/memory", cmds[1])                 # 宿主自己的记忆不推（会盖掉服务机那份）
         self.assertEqual(push.commands("server", [], home=home), [])
 
     def test_commands_file_root(self):
-        """单独点名的库文件（agy 的 summaries）连同 -wal 推到同一个目录。"""
+        """单独点名的库（agy 的 summaries）拍快照、按客户端另起名字推：不盖服务机那份，也不带 -wal。"""
         from . import push
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as stage:
             home = Path(d)
             a = home / ".gemini/antigravity-cli"
             (a / "brain").mkdir(parents=True)
-            (a / "conversation_summaries.db").write_text("x")
-            (a / "conversation_summaries.db-wal").write_text("w")
-            cmds = push.commands("server", [a / "brain", a / "conversation_summaries.db"], home=home)
+            db = a / "conversation_summaries.db"
+            live = sqlite3.connect(db)
+            live.execute("PRAGMA journal_mode=wal")
+            live.execute("CREATE TABLE s(title TEXT)")
+            live.execute("INSERT INTO s VALUES('还在 wal 里')")
+            live.commit()
+            cmds = push.commands("server", [a / "brain", db], home=home, stage=stage, client="laptop")
+            got = sqlite3.connect(cmds[2][-2])
+            rows = got.execute("SELECT title FROM s").fetchall()
+            mode = got.execute("PRAGMA journal_mode").fetchone()[0]
+            got.close()
+            live.close()
         self.assertTrue(cmds[0][-1].endswith("mkdir -p .gemini/antigravity-cli/brain .gemini/antigravity-cli"))
-        self.assertEqual(cmds[2][-3:], [str(a / "conversation_summaries.db"), str(a / "conversation_summaries.db-wal"),
-                                        "server:.gemini/antigravity-cli/"])
+        self.assertEqual(cmds[2][-1], "server:.gemini/antigravity-cli/conversation_summaries.mh-laptop.db")
+        self.assertEqual((rows, mode), ([("还在 wal 里",)], "delete"))
+        self.assertEqual(len(cmds), 3)
 
+    def test_unknown_arguments_do_not_start(self):
+        from . import push, tunnel
+        for mod in (push, tunnel):
+            with self.assertRaises(SystemExit) as got:
+                mod.main(["--help"])
+            self.assertEqual(got.exception.code, mod.__doc__)
+
+    def test_commands_unreadable_db(self):
+        from . import push
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as stage:
+            home = Path(d)
+            (home / "a").mkdir()
+            (home / "a/x.db").write_text("不是库" * 100)
+            log = io.StringIO()
+            cmds = push.commands("server", [home / "a/x.db"], home=home, stage=stage, client="c", log=log)
+        self.assertIsNone(cmds[1])
+        self.assertIn("拍快照不成", log.getvalue())
 
 if __name__ == "__main__":
     unittest.main()

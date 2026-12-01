@@ -68,7 +68,7 @@ MODELS = {"sol62-low": lambda: invoke.whole(Codex("gpt-6.2-sol", "low"))}   # 20
 DESC = {"sol62-low": "gpt-6.2-sol low（经 codex exec）"}          # 环境里“现在回看的我”
 MAX_FAILURES = 3
 REWRITES = 1             # pack 检查出不合规的陈述，带着问题当场重写几次（2026-10-27：最多一次，不循环；还不合规的照样入库，记在 meta）
-IDLE = 3600              # 下限：会话最后一轮开始后这么久没有新的一轮。实际按 observe.idle（claude 1 小时、codex 2、dsh 3）判，不早于 observe 预览的时刻（J1、J8，2026-10-27）；
+IDLE = 3600              # 下限：会话最后一轮开始后这么久没有新的一轮。实际按 observe.idle（claude 65 分钟、其余 125 分钟）判，不早于 observe 预览的时刻（J1、J8，2026-10-27）；
                          # 这一项在 Operator 的参数里，不删，免得改了就登记新 Operator
 MAX_CHARS = 40000        # 一个单位的 E 最多这么多字，超过按轮切开
 LINE_SHARE = 0.2         # 线的索引词：至少这么多比例（且至少两个）的子入口都有的组（2026-10-24，L44：取全集时 69 个话题攒了 210 组、41% 的挂线候选里有它）
@@ -298,6 +298,7 @@ def units(conn, now=None, session=None):
     unselected = _select.pending(conn) if instance.VIEWS else set()     # 带视角的来源：还没筛完的会话先不整理
     ctx = observe.frame_context(conn)      # 全库的部分只算一次
     paused = observe.paused_sessions(conn)
+    busy = observe.writing(conn, now)      # 末轮压着没收的会话：库里的最后一轮不是它的末轮
     for info in infos:
         source, sess = info["source"], info["session"]
         if (source, sess) in paused or (source, sess) in unselected:
@@ -320,7 +321,8 @@ def units(conn, now=None, session=None):
             ranges.append((u, got, min(ords), max(ords)))
         prev_hi = max([r[3] for r in ranges], default=-1)
         rest = [e for e in evs if e["id"] not in h.packed]
-        ready = bool(rest) and _since(info["end"], now) >= IDLE and observe.idle(info["end"], source, now) and not (
+        ready = bool(rest) and (source, sess) not in busy and _since(info["end"], now) >= IDLE and observe.idle(
+            info["end"], source, now) and not (
             gate is not None and not absent(info["end"]) and info["end"] >= gate)   # 告一段落，门槛前面没有会产出 E 的轮次
         late = collections.defaultdict(list)                       # 中间插入：单位 → 晚到的 E
         if ready:

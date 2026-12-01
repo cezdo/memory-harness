@@ -7,6 +7,7 @@ from pathlib import Path
 from .turn import Session, Turn
 from ...store import HOME
 
+LIVE = True                     # 宿主还在往里写：末轮等会话告一段落再收（sources 的说明）
 ROOT = Path.home() / ".dsh/sessions"
 SELF_ROOT = HOME / "dsh-self-home/sessions"   # self 工作区的会话（2026-11-08，design/rhythm/self）：独立 DSH_HOME，由 hosts/dsh.py 照代码重写
 _RANK = {"session.v4.jsonl.zstd": 4, "session.v3.jsonl.zstd": 3, "session.jsonl.zstd": 1}

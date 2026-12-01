@@ -3,7 +3,9 @@
 服务（rhythm.register：systemd 或 launchd）和检查命令读。整理循环（rhythm --tidy）定时调 write 编好、调 run_check 跑检查，都存进数据目录；手记推送只读编好的（read），
 按宿主去掉它自己给了的节，读不到就不给这一节。纯程序。"""
 import re
+import shlex
 import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from ...engram.store.instance import resource
@@ -339,11 +341,21 @@ def run_check(ws, home=None):
     cfg = source(ws)
     if not cfg or not cfg["check"] or not cfg["repo"]:
         return False
+    command = cfg["check"]
+    if command.startswith("python3 -m mh "):
+        command = shlex.quote(sys.executable) + command[len("python3"):]
     try:
-        r = subprocess.run(cfg["check"], shell=True, cwd=cfg["repo"], capture_output=True, text=True, timeout=CHECK_TIMEOUT)
-        text = r.stdout.strip() or f"（没有输出，退出码 {r.returncode}：{_cut(r.stderr, 120)}）"
+        r = subprocess.run(command, shell=True, cwd=cfg["repo"], capture_output=True, text=True, timeout=CHECK_TIMEOUT)
+        text = r.stdout.strip()
+        if r.returncode:
+            last = (r.stderr.strip().splitlines() or text.splitlines() or ["没有诊断输出"])[-1]
+            text = f"检查失败（退出码 {r.returncode}）：{_cut(last, 240)}" + ("\n" + text if text else "")
+        elif not text:
+            text = "检查成功，无输出"
     except subprocess.TimeoutExpired:
-        text = f"（超过 {CHECK_TIMEOUT} 秒没跑完）"
+        text = f"检查失败：超过 {CHECK_TIMEOUT} 秒没跑完"
+    except OSError as exc:
+        text = f"检查失败：{exc}"
     d = home or _out()
     d.mkdir(parents=True, exist_ok=True)
     if (d / f"{ws}.check").exists():                    # 上一次的留一份，编现状时只推变了的
@@ -360,9 +372,23 @@ def _key(line):
     return re.split(r"：\s*\d", line, 1)[0]
 
 
+def check_problem(body):
+    """检查失败的第一行；也认旧缓存里没有输出或超时的写法。"""
+    first = body.partition("\n")[0]
+    old_exit = re.match(r"（没有输出，退出码 (-?\d+)：", first)
+    if first.startswith(("检查失败", "（超过 ")) or (old_exit and int(old_exit[1]) != 0):
+        return first
+    return ""
+
+
 def changed(body, prev):
     """检查结果只推和上一次相比变了的项（2026-10-24）：新出现的、数字变了的；第一行的总数和 VOLATILE 不算。
     没有上一次就全推；都没变就一行。"""
+    problem = check_problem(body)
+    if problem:
+        return ["- " + problem]
+    if prev and check_problem(prev[1]):
+        return ["- 检查已恢复", *body.splitlines()]
     lines = [x for x in body.splitlines() if x.strip().startswith("- ")]
     if not prev:
         return [x for x in body.splitlines() if x.strip()]

@@ -88,6 +88,7 @@ VIEWS = dict(_D.get("engram", {}).get("views", {}))   # 来源 → 视角：导�
 
 READ_MODELS = {step: _D["observe"][f"{step}_model"] for step in ("rough", "deep")      # 换精读、粗读用的模型定义（observe.MODELS 的名字）
                if _D.get("observe", {}).get(f"{step}_model")}
+IDLE_MINUTES = dict(_D.get("observe", {}).get("idle_minutes", {}))   # 会话停多久算告一段落（来源 → 分钟，default 管没点名的；observe/sources）
 CHATGPT_EXPORTS = tuple(_D.get("observe", {}).get("chatgpt_exports", ()))  # 显式导出文件与工作目录；不扫描 archive
 
 # 第三方工具的根（AGENTS“工具位置”）：Linux /usr/local/mh-tools，macOS ~/local/mh-tools（2026-10-31）；[tools].root 可改。

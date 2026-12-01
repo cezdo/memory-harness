@@ -153,6 +153,20 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         # 名字逐字唯一才取；同名的列出来不猜（入口和线都叫“X 升级”）
         self.assertIn("有几个同名的", pull.relive(self.conn, ["X 升级"], **self.kw))
 
+    def test_said_rebuilds_peer_segments(self):
+        asides = [{"who": "别的会话", "text": "等一下", "after": True, "reply": "收到"}]
+        self.conn.execute("UPDATE turn_detail SET asides=? WHERE session='s1' AND ordinal=1", (json.dumps(asides),))
+        eid = self.conn.execute("INSERT INTO event(born, idx, turn, text, mode, qualifier, speaker, segments, unresolved) "
+                                "SELECT born, idx+1, turn, text, mode, qualifier, speaker, ?, unresolved FROM event WHERE id=?",
+                                (json.dumps(["2:U2", "2:A2", "1:U1"]), self.e[0])).lastrowid
+        ev = self.conn.execute("SELECT * FROM event WHERE id=?", (eid,)).fetchone()
+        for raw in (pull.relive(self.conn, [f"E{eid}"], said=True, **self.kw),
+                    "\n".join(pull._said_preview(self.conn, ev, set())), pull.show.trace(self.conn, f"E{eid}"),
+                    pull.show._down_html(self.conn, "event", ev)):
+            self.assertIn("[2:U2] 等一下", raw)
+            self.assertIn("[2:A2] 收到", raw)
+            self.assertIn("[1:U1] 把 X 升级一下", raw)
+
     def test_numbers_append_only(self):
         """续上的会话：写出新的话题 T2，陈述按会话接着往后编，原来的序号不变；旧话题 T1 的句柄照样取得到。"""
         c = self._more("s1", "2026-10-17T08:00:00Z")
@@ -300,7 +314,9 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
             meta = {"reads": [{"from": 1, "to": 2, "type": "升级方案确认。", "turns": [turn]}]}
             st.write_act(self.conn, occ, "observe", "preview", "{}", "", "", json.dumps(meta))
             self.conn.commit()
+            L.nodes[nid]["review"] = "晚到"
             text = pull.show_node(L, nid, None, self.conn)[0]
+            self.assertEqual(text.count(pull.REVIEW), 1)
             self.assertIn("先给这段对话的结构", text)                  # 有 form 写的结构：结构在前（v0.38）
             self.assertIn("J1 判断（我；S1）先迁配置再升", text)
             self.assertIn("第 1–2 轮 升级方案确认：", text)             # 目录跟在后面
@@ -509,12 +525,15 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
     def test_map_skips_skeleton_root(self):
         """有骨架的工作区，roam 工作区直接给骨架的根下面那层，根不占一层（2026-10-22）。"""
         L = pull.layers(self.conn)
+        L.nodes["L99"] = {**L.nodes["L1"], "row": 99, "name": "搬走了", "parent": None, "retired": True}
         L.nodes["k-root"] = {"kind": "node", "name": "W", "parent": "", "ws": "w"}
         L.nodes["L1"]["parent"] = "k-root"
         L.kids["k-root"].append("L1")
         text = "".join(pull.roam(self.conn, "w", page=p, **self.kw) for p in (1, 2))   # 同层还有设计目录的骨架节点，多了会翻到第二页
         self.assertIn("- L1 X 升级", text)
         self.assertNotIn("k-root", text)
+        self.assertNotIn("L99", text)
+        self.assertIn("已清空", pull.roam(self.conn, "L99", **self.kw))
 
     def test_cache_follows_library(self):
         pull.relive(self.conn, ["s-1"], **self.kw)
@@ -768,11 +787,11 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
 
         segments = [("U1", (1, "U1"), original), ("A2", (2, "A2"), "短段")]
         with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": ""}):       # 在宿主会话里跑测试时，足迹不记到外层会话上
-            with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), "丙" * size), ("A2", (2, "A2"), "短段")]):
+            with patch.object(pull.show, "event_segments", return_value=[("U1", (1, "U1"), "丙" * size), ("A2", (2, "A2"), "短段")]):
                 whole = request(event, True)                             # 几段加起来超过一个片段：一页给完
                 self.assertIn("[A2] 短段", whole)
                 self.assertNotIn("原话未读完", whole)
-            with patch.object(pull, "_said_segments", return_value=segments):
+            with patch.object(pull.show, "event_segments", return_value=segments):
                 first = request(event, True)
                 self.assertNotIn("[A2] 短段", first)
                 cursor = re.search(r"E\d+:Q\d+-[0-9a-f]{16}", first).group()
@@ -780,9 +799,9 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
                 self.assertEqual("".join(pieces(first) + pieces(rest)), original)
                 self.assertIn("[A2] 短段", rest)
                 self.assertNotIn("原话未读完", rest)
-            with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), original + "改")]):
+            with patch.object(pull.show, "event_segments", return_value=[("U1", (1, "U1"), original + "改")]):
                 self.assertIn("原话已变化", request(cursor))
-            with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), None)]):
+            with patch.object(pull.show, "event_segments", return_value=[("U1", (1, "U1"), None)]):
                 self.assertIn("[U1]（找不到）", request(event, True))
 
     def test_reversed_range_and_ranges(self):

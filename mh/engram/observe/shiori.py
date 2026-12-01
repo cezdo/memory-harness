@@ -9,6 +9,7 @@
 - 记录追加到数据目录 shiori.jsonl（time, kind, why, source, session, cwd, workspace）；近 DAYS 天内旧式未写进 shiori.jsonl
   的会话日志夹栞（turn_text.tools）照旧兼容读取为 important。
 """
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import json
 import re
@@ -42,13 +43,14 @@ def marked(tools):
 
 
 def why(file, address):
-    """从会话日志里这一轮的那几行取夹栞时写的理由；按行号定位的来源才取得到（Claude、codex），取不到返回空。"""
+    """从会话日志里这一轮的那几行取夹栞时写的理由；按行号定位的来源才取得到（Claude、Codex、AGY），取不到返回空。"""
+    from .sources.codex import open_rollout
     lines = (address or {}).get("line")
     if not file or not lines:
         return ""
     out = []
     try:
-        with open(file, encoding="utf-8", errors="replace") as f:
+        with open_rollout(file) as f:
             for i, line in enumerate(f, 1):
                 if i > lines[1]:
                     break
@@ -159,12 +161,15 @@ def recent(conn=None, workspace=None, *, days=DAYS, log=None, now=None):
     now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     cutoff = now_utc - timedelta(days=days)
     items = []
-    seen_sessions = set()
+    recorded = defaultdict(list)    # 会话日志按轮记工具，shiori.jsonl 按调用记时间和种类
     for d in _read_log(log):
-        if d.get("kind", "important") != "important":
-            continue
         ts = _parse_ts(d.get("time", ""))
         if not ts or ts < cutoff:
+            continue
+        src, ses = d.get("source") or "", d.get("session") or ""
+        if src and ses:
+            recorded[src, ses].append((ts, d["why"]))
+        if d.get("kind", "important") != "important":
             continue
         cwd = d.get("cwd") or ""
         if cwd and unplugged(cwd):
@@ -172,9 +177,6 @@ def recent(conn=None, workspace=None, *, days=DAYS, log=None, now=None):
         ws = d.get("workspace") or (ws_of(cwd) if cwd else "")
         if workspace is not None and ws != workspace:
             continue
-        src, ses = d.get("source") or "", d.get("session") or ""
-        if src and ses:
-            seen_sessions.add((src, ses))
         items.append({"time": ts.isoformat(timespec="seconds"), "ts": ts, "source": src, "session": ses,
                       "workspace": ws, "why": d["why"]})
 
@@ -182,13 +184,15 @@ def recent(conn=None, workspace=None, *, days=DAYS, log=None, now=None):
     if conn is not None:
         try:
             rows = conn.execute(
-                "SELECT d.source, d.session, d.address, o.started, x.user, x.tools, s.cwd, s.file "
+                "SELECT d.source, d.session, d.address, o.started, x.user, x.tools, s.cwd, s.file, next_o.started AS next_start "
                 "FROM turn_text x JOIN turn_detail d ON d.text=x.id JOIN occurrence o ON o.id=d.occurrence "
                 "JOIN session_detail s ON s.source=d.source AND s.session=d.session "
+                "LEFT JOIN turn_detail next_d ON next_d.source=d.source AND next_d.session=d.session AND next_d.ordinal=d.ordinal+1 "
+                "LEFT JOIN occurrence next_o ON next_o.id=next_d.occurrence "
                 "WHERE x.tools LIKE ? AND o.started >= ? ORDER BY o.started",
                 (f"%{NAME}%", cutoff.strftime("%Y-%m-%dT%H:%M:%S"))).fetchall()
             for r in rows:
-                if not marked(r["tools"]) or (r["source"], r["session"]) in seen_sessions:
+                if not marked(r["tools"]):
                     continue
                 ws = ws_of(r["cwd"])
                 if workspace is not None and ws != workspace:
@@ -197,7 +201,14 @@ def recent(conn=None, workspace=None, *, days=DAYS, log=None, now=None):
                 if not ts or ts < cutoff:
                     continue
                 addr = json.loads(r["address"]) if r["address"] else {}
-                w = why(r["file"], addr) or " ".join((r["user"] or "").split())[:60]
+                w = why(r["file"], addr)
+                next_start = _parse_ts(r["next_start"])
+                # 正本时间精确到秒；同会话内别轮的旧栞仍要补。能还原理由时也核理由。
+                if any(ts.replace(microsecond=0) <= at and (not next_start or at < next_start)
+                       and (not w or " ".join(w.split()) == reason)
+                       for at, reason in recorded[r["source"], r["session"]]):
+                    continue
+                w = w or " ".join((r["user"] or "").split())[:60]
                 if w:
                     items.append({"time": r["started"], "ts": ts, "source": r["source"], "session": r["session"],
                                   "workspace": ws, "why": w})

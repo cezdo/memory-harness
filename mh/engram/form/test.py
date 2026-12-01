@@ -937,12 +937,15 @@ class FormTest(unittest.TestCase):
         self.assertEqual(len(form.entries(self.conn)), 1)
 
     def test_wait_follows_observe_idle(self):
-        """form 等会话告一段落按 observe 的 IDLE（dsh 3 小时），不是自己的 60 分钟：J1 以后还在进行的会话不进门槛，
+        """form 等会话告一段落按 observe 的 IDLE（dsh 125 分钟），不是自己的 60 分钟：J1 以后还在进行的会话不进门槛，
         只靠 60 分钟的话，快道读过的 E 会先被整理，预览读完的再变成续上或中间插入（J8，2026-10-27）。"""
         self._session("s1", "2026-10-17T08:00:00Z")
-        for hours, want in ((1.5, []), (2.5, []), (3.5, ["s1"])):
+        for hours, want in ((1.5, []), (2.5, ["s1"])):
             now = datetime(2026, 10, 17, 8, 0, tzinfo=timezone.utc) + timedelta(hours=hours)
             self.assertEqual([u["unit"][1] for u in form.units(self.conn, now)], want, hours)
+        # 末轮压着没收的会话还在进行：库里最后一轮够早也不整理
+        self.conn.execute("UPDATE collect_file SET parser=parser||':live', mtime=?", (now.timestamp() - 60,))
+        self.assertEqual(form.units(self.conn, now), [])
 
     def test_failures(self):
         a = self._session("s1", "2026-10-17T08:00:00Z")

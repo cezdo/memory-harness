@@ -408,7 +408,8 @@ def show_node(L, nid, recall=None, conn=None, start=0):
             if got:                                    # 超窗先给会话结构，目录跟在后面（v0.38，用户 2026-11-05）
                 return _show_structure(L, nid, items, got, secs)
             if secs:
-                return _show_sections(L, nid, secs)
+                out = [_head(L, nid) + "（陈述多，先给目录，未读取陈述正文；用目录句柄接着读）", *_section_lines(L, secs)]
+                return "\n".join(out), {"session_entry": [n["row"]]}
         start = start or (p - 1) * size
         page = items[start:start + size]
         out = [_head(L, nid)] + [f"- {L.stmts[it['id']]['h']} {it['text']}" for it in page]
@@ -529,9 +530,8 @@ def _turn_name(conn, t):
     return f"第 {r[0] + 1} 轮" if r else "某一轮"
 
 
-def _show_sections(L, nid, secs):
+def _section_lines(L, secs):
     """目录一行一节：第几轮、类型、这一节的陈述（连着的写成一段，读它就是 relive 这个句柄）。一次给全（用户 2026-11-19）。"""
-    out = [_head(L, nid) + "（陈述多，先给目录，未读取陈述正文；用目录句柄接着读）"]
     lines = []
     for k, ids in secs:
         hs = [L.stmts[i]["h"] for i in ids]
@@ -539,8 +539,7 @@ def _show_sections(L, nid, secs):
         hs_text = span if span != hs[0] or len(hs) == 1 else "、".join(hs)
         name = "其余" if k is None else _group_name(k)
         lines.append(f"- {name}：{hs_text}（{len(ids)} 条）")
-    out += lines
-    return "\n".join(out), {"session_entry": [L.nodes[nid]["row"]]}
+    return lines
 
 
 def _show_structure(L, nid, items, got, secs):
@@ -550,8 +549,7 @@ def _show_structure(L, nid, items, got, secs):
     out = [_head(L, nid) + "（陈述多，先给这段对话的结构：问题、方向、证据、判断、遗留；括号里是来自哪几条陈述；未读取陈述正文）"]
     out += structure.render(d, seq)
     if secs:
-        toc, _ = _show_sections(L, nid, secs)
-        out += ["", "目录（relive 某一节的句柄读陈述）："] + [x for x in toc.split("\n")[1:] if x != REVIEW]   # 头只给一次
+        out += ["", "目录（relive 某一节的句柄读陈述）：", *_section_lines(L, secs)]
     else:
         out.append(f"接着读：{_ranges(hs[:_WIN.get()[0]])}")
     return "\n".join(out), {"session_entry": [L.nodes[nid]["row"]], "act": [act]}
@@ -686,33 +684,9 @@ def _speaker(r):
 SAID_HEAD = 40           # 陈述带 said 时每段原话给多少字（v0.19）
 
 
-def _said_segments(conn, ev):
-    """E 的出处一路到原话：几轮一起观察的写“轮:段落”，轮号是这一轮在整段会话里的序号（ordinal + 1，observe 的
-    deep_rough_read.turn_blocks 这样编），不是观察窗口里的第几轮；旧版本逐轮的只写段落，就是 E 的 turn 那一轮。"""
-    if absent(ev["turn"]):
-        return [("", None, "（没有出处）")]
-    base = conn.execute("SELECT source, session FROM turn_detail WHERE occurrence=?", (ev["turn"],)).fetchone()
-    out, cache = [], {}
-    for seg in json.loads(ev["segments"]):
-        n, _, label = seg.rpartition(":")
-        if not n.isdigit():
-            t = ev["turn"]
-        else:
-            r = base and conn.execute("SELECT occurrence FROM turn_detail WHERE source=? AND session=? AND ordinal=?",
-                                      (base["source"], base["session"], int(n) - 1)).fetchone()
-            if not r:
-                out.append((seg, None, "（找不到这一轮）"))
-                continue
-            t = r[0]
-        segs = cache.setdefault(t, show.segments(conn, t, ev["born"]))
-        text = segs.get(label)
-        out.append((seg, (t, label), text))
-    return out or [("", None, "（没有出处）")]
-
-
 def _said_preview(conn, ev, seen):
     out = []
-    for seg, key, text in _said_segments(conn, ev):
+    for seg, key, text in show.event_segments(conn, ev):
         if key is None:
             out.append((f"[{seg}]" if seg else "") + text)
         else:
@@ -726,7 +700,7 @@ _RAW = re.compile(r"E(\d+):Q(\d+)-([0-9a-f]{16})", re.IGNORECASE)
 
 
 def _said_page(conn, ev, continuation=None):
-    segs = _said_segments(conn, ev)
+    segs = show.event_segments(conn, ev)
     fingerprint = hashlib.sha256(json.dumps(segs, ensure_ascii=False).encode()).hexdigest()[:16]
     index = 0
     if continuation:
@@ -1304,7 +1278,7 @@ def _roam(conn, node, session, purpose, cwd, note, host):
     here = workspace(cwd)
     roots = defaultdict(list)
     for nid, n in L.nodes.items():
-        if not n["parent"]:
+        if not n["parent"] and not n.get("retired"):
             roots[n["ws"] or "工作区未知"].append(nid)
     ins = {}
     if not node:

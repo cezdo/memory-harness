@@ -289,6 +289,40 @@ class BootTest(unittest.TestCase):
         self.assertEqual(len(changed(now, None)), 4)                    # 没有上一次：全推
         self.assertIn("（新出现）", changed(now + "\n- 新的一类（条数）：1", (at, now))[0])
 
+    def test_check_uses_running_python_and_reports_failure_and_recovery(self):
+        import sys
+        from . import status
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = {"check": "python3 -m mh check --brief", "repo": root}
+            package = root / "mh"
+            package.mkdir()
+            (package / "__init__.py").touch()
+            main = package / "__main__.py"
+            main.write_text("import sys\nprint('started')\nprint('final error', file=sys.stderr)\nsys.exit(3)")
+            with patch.object(status, "source", return_value=cfg), patch.dict(os.environ, {"PATH": ""}):
+                status.run_check("w", root)
+                _, failed = status._read_stamped(root / "w.check")
+                self.assertIn("退出码 3", failed)
+                self.assertIn("final error", failed)
+                self.assertIn("started", failed)
+                self.assertEqual(status.changed(failed, (None, failed)), ["- " + failed.splitlines()[0]])
+                main.write_text("import sys\nprint(sys.executable)")
+                status.run_check("w", root)
+                _, ok = status._read_stamped(root / "w.check")
+                prev = status._read_stamped(root / "w.check.prev")
+                self.assertEqual(status.changed(ok, prev), ["- 检查已恢复", sys.executable])
+                cfg["check"] = "exit 4"
+                status.run_check("w", root)
+                self.assertIn("退出码 4", (root / "w.check").read_text())
+            with patch.object(status, "source", return_value=cfg), \
+                    patch.object(status.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 300)):
+                status.run_check("w", root)
+            _, timed_out = status._read_stamped(root / "w.check")
+            self.assertIn("超过", status.changed(timed_out, (None, failed))[0])
+            self.assertTrue(status.check_problem("（没有输出，退出码 1：Traceback）"))
+            self.assertFalse(status.check_problem("（没有输出，退出码 0：）"))
+
     def test_environment(self):
         from datetime import datetime
         from . import environment

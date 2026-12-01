@@ -42,12 +42,13 @@ def compaction_cut(conn, born):
 
 def segments(conn, turn_occ, born=None):
     """一轮原文按观察时的切法编号（U1… / A1…），程序可以随时重算。born：产出 E 的 act，按它当时的切法（压缩总结给不给全文）。"""
-    row = conn.execute("SELECT x.user, x.assistant, x.commentary, d.ending FROM turn_detail d JOIN turn_text x "
+    row = conn.execute("SELECT d.*, x.user, x.assistant, x.commentary FROM turn_detail d JOIN turn_text x "
                        "ON x.id=d.text WHERE d.occurrence=?", (turn_occ,)).fetchone()
     if row is None:
         return {}
+    # 跨会话来信只追加到 U 末尾，给它的回复只追加到 A 末尾；补收后旧 E 引用的原编号仍指向同一段。
     return blocks.number({"user": label.user_text(row["user"], compaction_cut(conn, born))[0], "assistant": row["assistant"],
-                          "commentary": json.loads(row["commentary"]),
+                          "commentary": json.loads(row["commentary"]), "extra": label.asides(row) if born is not None else [],
                           "ending": None if absent(row["ending"]) or row["ending"] == "normal" else row["ending"]})[0]
 
 
@@ -160,18 +161,26 @@ def _turn_of(conn, turn_occ, n):
     return row[0] if row else None
 
 
+def event_segments(conn, ev):
+    """引文的（原编号、轮与段落、原话）。新编号如 3:U2，旧编号如 U2，指 E 挂的那一轮。"""
+    if absent(ev["turn"]):
+        return [("", None, "（没有出处）")]
+    out, cache = [], {}
+    for seg in json.loads(ev["segments"]):
+        n, _, label_ = seg.rpartition(":")
+        turn = _turn_of(conn, ev["turn"], int(n)) if n.isdigit() else ev["turn"]
+        if turn is None:
+            out.append((seg, None, "（找不到这一轮）"))
+            continue
+        if turn not in cache:
+            cache[turn] = segments(conn, turn, ev["born"])
+        out.append((seg, (turn, label_), cache[turn].get(label_)))
+    return out or [("", None, "（没有出处）")]
+
+
 def _down(conn, table, row, pad, depth=0):
     if table == "event":
-        if absent(row["turn"]):
-            return [f"{pad}[{s}] （找不到）" for s in json.loads(row["segments"])]
-        out, cache = [], {}
-        for s in json.loads(row["segments"]):
-            n, _, k = s.rpartition(":")      # 几轮一起读写“轮:段落”（3:A2），旧版本逐轮写 U1、A2
-            occ = _turn_of(conn, row["turn"], int(n)) if n else row["turn"]
-            if occ not in cache:
-                cache[occ] = segments(conn, occ, row["born"]) if occ else {}
-            out.append(f"{pad}[{s}] {cache[occ].get(k, '（找不到）')[:160]}")
-        return out
+        return [f"{pad}[{seg}] {(text or '（找不到）')[:160]}" for seg, _, text in event_segments(conn, row)]
     refs = json.loads(row["basis"] if table == "judgment" else row["refs"])
     out = []
     for kind, ids in refs.items():
@@ -518,9 +527,8 @@ def _trace_html(conn, h):
 
 def _down_html(conn, table, row, depth=0):
     if table == "event":
-        segs = segments(conn, row["turn"], row["born"]) if not absent(row["turn"]) else {}
-        return "".join(f'<div class="raw">原话 [{e(s)}] {e(segs.get(s, "（找不到）")[:220])}</div>'
-                       for s in json.loads(row["segments"]))
+        return "".join(f'<div class="raw">原话 [{e(seg)}] {e((text or "（找不到）")[:220])}</div>'
+                       for seg, _, text in event_segments(conn, row))
     refs = json.loads(row["basis"] if table == "judgment" else row["refs"])
     out = []
     for kind, ids in refs.items():

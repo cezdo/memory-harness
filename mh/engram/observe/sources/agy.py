@@ -11,6 +11,7 @@ from .turn import Session, Turn
 from ...store import HOME
 
 SELF_ROOT = HOME / "agy-self-home"
+LIVE = True                     # 宿主还在往里写：末轮等会话告一段落再收（sources 的说明）
 ROOTS = [Path.home() / ".gemini/antigravity-cli", Path.home() / ".gemini/antigravity-acp",
          Path.home() / ".gemini/antigravity", SELF_ROOT]
 # 迁移只带这几样（mh/deploy/migrate.py）：目录里另有本机的 bin/、令牌、mcp/、settings.json，带过去会和新机器上装的 agy 冲突（X7，2026-11-26）
@@ -47,14 +48,20 @@ def _root_of(path):
     return None
 
 
+def _summaries(root):
+    """会话摘要库，按先后查：客户端推来的快照（deploy/push，按客户端另起名字），再是本机 agy 自己的。"""
+    return [*sorted(root.glob("conversation_summaries.mh-*.db")), root / "conversation_summaries.db"]
+
+
 def _meta(path, conv_id):
     """读 CLI 的会话摘要库，或 ACP 的 .meta 与子代理登记目录 → {title, cwd, parent, kind}。"""
     root = _root_of(path)
     if not root:
         return {}
     out = {}
-    db = root / "conversation_summaries.db"
-    if db.exists():
+    for db in _summaries(root):
+        if not db.exists():
+            continue
         try:
             conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
             try:
@@ -80,6 +87,7 @@ def _meta(path, conv_id):
             parent = parent or ""
             kind = "subagent" if (parent or (depth or 0) > 0) else "user"
             out = {"title": (title or "").strip(), "cwd": cwd, "parent": parent, "kind": kind}
+            break
     records = root / "conversations"
     child = next((records / "subagents").glob(f"*/{conv_id}.json"), None)
     if child is not None:

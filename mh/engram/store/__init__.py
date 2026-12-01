@@ -28,6 +28,7 @@ DEFAULT_DB = HOME / "engram.db"
 # 两种都沾的（超时的字样加上额度、限流）按环境错误算。
 ENVIRONMENTAL = re.compile(r"quota|insufficient|balance|rate.?limit|usage limit|too many requests|\b40[23]\b|\b429\b|\b50[23]\b"
                            r"|overloaded|\bmodel is at capacity\b|connection (refused|reset|error|aborted)|ECONN|ENOTFOUND|EAI_AGAIN|network"
+                           r"|\b(?:SSLEOFError|IncompleteRead)\("
                            r"|waiting for service|did not activate|can.t find source path|远端调用连不上|远端的 Operator 不一致|代跑连不上|代跑的 Operator 不一致|not supported when using Codex with a ChatGPT account|额度|余额|欠费|限流|网络|订阅|高峰时段"
                            r"|failed to authenticate|OAuth|\b401\b|登录过期", re.I)     # 认证失败（11-11 claude -p 刷新失败被当成内容错误，25 轮满次数）
 # 内容过滤：服务商按内容拦下（如 ark 的 finish_reason: content_filter）。重试不会变，这一份就不要了（2026-10-17）

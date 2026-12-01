@@ -40,7 +40,7 @@ from ..store import instance
 from ..store import blocks
 from .. import store as st
 from ..store import NA, NOT_DONE, UNKNOWN, absent, cost, dumps, occurrence, operator as register, outcome
-from . import collect, correct as _correct, deep_rough_read, label, modes, parse, preview, shiori, switch, written_files as _written
+from . import collect, correct as _correct, deep_rough_read, label, modes, parse, preview, shiori, sources, switch, written_files as _written
 from .label import USER_NAME
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -55,9 +55,9 @@ MODELS = {**preview.MODELS, **deep_rough_read.MODELS}
 POOL = {"preview": ("sol62", "sonnet")}
 MAX_FAILURES = 3
 # 预览的窗口（2026-10-17）：决定预览一次看哪些轮，是 observe 的参数，计入预览的 Operator，不是节律的参数。
-# 会话最后一轮开始后这么久没有新的一轮，就算告一段落，可以预览；按宿主分，尽量一次读完、少重复读
-IDLE = {"claude": 3600, "codex": 2 * 3600, "dsh": 3 * 3600}
-IDLE_DEFAULT = 3600
+# 会话最后一轮开始后这么久没有新的一轮，就算告一段落，可以预览；按宿主分，尽量一次读完、少重复读。时长和采集收末轮共用
+# （sources.IDLE：Claude Code 65 分钟，其余 125 分钟，实例配置可改；2026-12-01 起，之前 codex 2 小时、dsh 3 小时、其余 1 小时）
+IDLE, IDLE_DEFAULT = sources.IDLE, sources.IDLE_DEFAULT
 # 原来还有 MAX_WINDOW = 60（一次预览最多 60 轮，攒够了不等告一段落），2026-10-19 撤掉（用户）：一次都没触发过；提早预览没有
 # 消费方（form 自己等会话告一段落）；最长的会话整段预览输入约 4 万字，放得下。碰到预览写粗的真实案例再在停顿最长处切开
 
@@ -230,11 +230,20 @@ def unwatched(conn, states=None, sessions=None):
             | {(src, ses) for src, ses, cwd, _ in rows if instance.unplugged(cwd)})   # 不接 mh 的目录（[connect].unplugged）：同样不压过（2026-11-26）
 
 
-def ready_context(conn):
-    """ready 要的全库部分：观察历史、开关、不观察的会话。一圈里按会话调 ready 很多次的（run 的预览）先算一次传进去
-    （X9 2026-11-26：每段活跃会话各算一遍，一次 0.13 秒）。"""
+def writing(conn, now=None):
+    """采集时还在写、末轮留着没收、到现在也没静够的会话：{(来源, 会话)}。库里的最后一轮不是它真正的最后一轮，
+    不能照那一轮的开始时间判告一段落（2026-12-01）。"""
+    now = now or datetime.now(timezone.utc)
+    rows = conn.execute("SELECT s.source, s.session, c.mtime FROM collect_file c JOIN session_detail s ON s.file=c.path "
+                        "WHERE c.parser LIKE ?", ("%" + collect.LIVE_MARK,))
+    return {(src, ses) for src, ses, mtime in rows if not sources.quiet(src, mtime, now)}
+
+
+def ready_context(conn, now=None):
+    """ready 要的全库部分：观察历史、开关、不观察的会话、还在写的会话。一圈里按会话调 ready 很多次的（run 的预览）
+    先算一次传进去（X9 2026-11-26：每段活跃会话各算一遍，一次 0.13 秒）。"""
     off = switch.states(conn)
-    return {"history": history(conn), "off": off, "skip": unwatched(conn, off)}
+    return {"history": history(conn), "off": off, "skip": unwatched(conn, off), "writing": writing(conn, now)}
 
 
 def ready(conn, op_id, session=None, now=None, reobserve=None, ctx=None, key=None):
@@ -244,7 +253,7 @@ def ready(conn, op_id, session=None, now=None, reobserve=None, ctx=None, key=Non
     reobserve：会话键的集合，给了就是再观察：只看这些会话里有旧版本逐轮观察过、新做法还没预览过的，旧版本观察过的
     不算处理过；按会话开始时间从新到旧排。session：会话 ID 前缀；key：完整的 (来源, 会话)，按索引查（前缀的 LIKE 要整表扫）。
     ctx：ready_context 先算好的，同一圈里共用。"""
-    ctx = ctx or ready_context(conn)
+    ctx = ctx or ready_context(conn, now)
     h, off, skip = ctx["history"], ctx["off"], ctx["skip"]
     done = (h.previewed if reobserve is not None else h.done) | _stuck(h, op_id)
     now = now or datetime.now(timezone.utc)
@@ -276,7 +285,7 @@ def ready(conn, op_id, session=None, now=None, reobserve=None, ctx=None, key=Non
             window.append(row)
         if not window:
             continue
-        if idle(last["started"], key[0], now):
+        if key not in ctx["writing"] and idle(last["started"], key[0], now):
             earlier = sum(1 for r in rows if r["ordinal"] < window[0]["ordinal"])
             out.append((window, earlier))
     if reobserve is not None:
@@ -823,7 +832,7 @@ def queue(conn, op_id, session=None, now=None, reobserve=True):
     out = {}
     reqs = reobserve_requests(conn) if reobserve else []
     # ready 对各会话的判定互不相干：所有申请的会话一起算一次，再按申请先后分（2026-10-30：一张申请一次，330 张一轮 160 秒）
-    ctx = ready_context(conn)
+    ctx = ready_context(conn, now)
     again = ready(conn, op_id, session, now, set().union(*(keys for _, _, keys in reqs)), ctx=ctx) if reqs else []
     for req, at, keys in reqs:
         for rows, _ in again:
@@ -868,7 +877,7 @@ def run(conn, limit=10, workers=8, preview_workers=2, session=None, cause="new_t
         prompt = express.prompt((PROMPTS / f"{CURRENT['preview'][1]}.md").read_text(), USER_NAME)
         while active and not env:
             jobs, taken = [], set()
-            ctx = ready_context(conn)          # 一圈算一次，各会话共用（上一圈存下的预览已在库里）
+            ctx = ready_context(conn, now)     # 一圈算一次，各会话共用（上一圈存下的预览已在库里）
             for key, req in list(active.items()):
                 got = ready(conn, preview_ops.values(), now=now, reobserve={key} if req else None, ctx=ctx, key=key)
                 if not got:
@@ -1134,6 +1143,7 @@ def progress(conn, session=None, now=None):
         last[(r["source"], r["session"])] = r["ordinal"]
         began[(r["source"], r["session"])] = r["started"]
     now = now or datetime.now(timezone.utc)
+    busy = writing(conn, now)
     out = []
     for r in rows:
         key = (r["source"], r["session"])
@@ -1158,7 +1168,8 @@ def progress(conn, session=None, now=None):
         else:
             d = "not_previewed"
         out.append({"turn": r["occurrence"], "source": r["source"], "session": r["session"], "ordinal": r["ordinal"],
-                    "started": r["started"], "state": d, "idle": idle(began[key], key[0], now)})
+                    "started": r["started"], "state": d,
+                    "idle": key not in busy and idle(began[key], key[0], now)})
     return sorted(out, key=lambda x: (x["started"], x["source"], x["session"], x["ordinal"]))
 
 

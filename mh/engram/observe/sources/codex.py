@@ -1,12 +1,16 @@
 """Codex rollout（~/.codex/sessions、archived_sessions）。"""
 import json
 import re
+import subprocess
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from .turn import Session, Turn
 from ...store import HOME
 
 SELF_ROOT = HOME / "codex-self-home"
+LIVE = True                     # 宿主还在往里写：末轮等会话告一段落再收（sources 的说明）
 ROOTS = [Path.home() / ".codex/sessions", Path.home() / ".codex/archived_sessions",
          SELF_ROOT / "sessions", SELF_ROOT / "archived_sessions"]
 KINDS = {"user": "user", "subagent": "subagent", "guardian_review": "review"}
@@ -19,9 +23,65 @@ _WRAPPED = re.compile(r"^\s*<([A-Za-z_][\w-]*)[\s>].*</\1>\s*$", re.S)
 _GOAL = re.compile(r"^\s*<codex_internal_context source=\"goal\">.*</codex_internal_context>\s*$", re.S)
 
 
-def files():
+def copies():
+    """宿主目录中实存的每份文件；判空和推送按实体核实。"""
     for root in ROOTS:
-        yield from sorted(root.rglob("*.jsonl"))
+        for path in sorted(root.rglob("*.jsonl*")):
+            if path.name.endswith((".jsonl", ".jsonl.zst")):
+                yield path
+
+
+def files():
+    for path in copies():
+        try:
+            selected = rollout_path(path)
+        except OSError:
+            selected = path   # 交给采集逐文件报错，其余文件照常收
+        if selected == path:
+            yield path
+
+
+def alternate(path):
+    if path.name.endswith(".jsonl.zst"):
+        return path.with_suffix("")
+    if path.suffix == ".jsonl":
+        return path.with_suffix(".jsonl.zst")
+    return None
+
+
+def rollout_path(path):
+    """采集、回读和清理共用。只推不删的镜像可能同时有两份，取更新的，等时取明文。"""
+    p = Path(path)
+    other = alternate(p)
+    if other is None:
+        return p
+    try:
+        other_time = other.stat().st_mtime_ns
+    except OSError:           # 另一份读不到，仍检查当前候选
+        return p
+    try:
+        current_time = p.stat().st_mtime_ns
+    except FileNotFoundError:
+        return other
+    if other_time > current_time or (other_time == current_time and other.suffix == ".jsonl"):
+        return other
+    return p
+
+
+@contextmanager
+def open_rollout(path, *, exact=False):
+    """按原始行号读 rollout，坏的压缩档必须报错，不能把半份文件当作已经采完。"""
+    p = Path(path) if exact else rollout_path(path)
+    if p.suffix != ".zst":
+        with p.open(encoding="utf-8", errors="replace") as f:
+            yield f
+        return
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as f:
+        result = subprocess.run(["zstd", "-dcq", "--", str(p)], stdout=f, stderr=subprocess.PIPE)
+        if result.returncode:
+            raise OSError(f"zstd 解压失败（{result.returncode}）：{p}")
+        f.seek(0)
+        yield f
 
 
 def _user_text(content):
@@ -41,8 +101,10 @@ def _out_text(content):
                      if isinstance(b, dict) and b.get("type") == "output_text").strip()
 
 
-def parse(path):
-    session = Session("codex", path.stem, str(path))
+def parse(path, *, exact=False):
+    path = Path(path) if exact else rollout_path(path)
+    name = path.with_suffix("") if path.suffix == ".zst" else path
+    session = Session("codex", name.stem, str(path))
     turns, cur = [], None
     active_model = ""
     goal, said = None, None         # 用户设的目标；已经作为用户的话起过一轮的那个目标
@@ -58,7 +120,7 @@ def parse(path):
             cur["turn"].assistant = cur["turn"].commentary.pop()
         turns.append(cur["turn"])
 
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with open_rollout(path, exact=True) as f:
         for lineno, line in enumerate(f, 1):
             try:
                 o = json.loads(line)
@@ -103,6 +165,12 @@ def parse(path):
                     if text:
                         target = cur["_final"] if p.get("phase") == "final_answer" else cur["turn"].commentary
                         target.append(text)
+            elif t == "response_item" and cur is not None and p.get("type") == "reasoning":
+                for part in p.get("summary") or []:
+                    if isinstance(part, dict) and part.get("type") == "summary_text":
+                        summary = part.get("text")
+                        if isinstance(summary, str) and summary.strip():
+                            cur["turn"].reasoning.append(summary)
             elif t == "response_item" and cur is not None and p.get("type") in (
                     "function_call", "custom_tool_call"):
                 cur["turn"].tools.append(p.get("name", "?"))

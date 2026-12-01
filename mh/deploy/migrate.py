@@ -41,6 +41,7 @@ KEEP = {
     "listen-onebot.jsonl": "listen", "reply-log.jsonl": "reply",         # 聊天原文、回复记录（observe、form 不读）
     "tend": "tend", "show": "show",                                       # 照看、看板的状态与历史
     "self.json": "self", "self-runs": "self",                             # self 的状态与每次醒来
+    "holds-unregistered.jsonl": "hold",                                  # 哪些本机进程没有登记占用；随写它的看守走
 }
 REBUILD = (                               # 派生的缓存：新机器上自己算
     "assoc-cache-*", "codex-models.json", "quota-*.json", "reply-system.md",

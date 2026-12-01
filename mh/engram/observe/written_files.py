@@ -27,6 +27,8 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .sources import codex
+
 WRITE_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
 _DSH = {"write": "Write", "edit": "Edit", "bash": "Bash", "read": "Read"}
 TAIL = timedelta(hours=6)          # 最后一轮没有下一轮的开始时间，提交的时间窗往后放这么久
@@ -136,7 +138,7 @@ def _codex(path):
     """codex 的工具调用都包在 exec（一段 JS）里：tools.exec_command({cmd:"…", workdir:"…"}) 当 Bash，
     tools.apply_patch("*** Update File: …") 里的文件当 Write（相对路径按那一轮 turn_context 的 cwd）。结果按 call_id。"""
     uses, results, cwd = {}, {}, None
-    with open(path, errors="replace") as f:
+    with codex.open_rollout(path) as f:
         for line in f:
             try:
                 d = json.loads(line)
@@ -250,6 +252,8 @@ def bash_reads(cmd):
 
 def read(source, path, cwd, starts):
     """{轮次在 starts 里的位置: [读过的路径（相对工作区，目录以 / 结尾）]}。认不出的来源、找不到的原始记录返回空。"""
+    if source == "codex" and path:
+        path = codex.rollout_path(path)
     reader = READERS.get(source)
     if not reader or not starts or not path or not Path(path).exists():
         return {}
@@ -298,6 +302,8 @@ def touches(source, path, cwd=None):
 def touch_times(source, path, cwd=None):
     """同 touches()，但每个路径给出现过的全部时刻（排好序）。没提交的改动认是谁碰的，要的是改动时刻之前的那次：
     先改、后 git diff 看的会话，只留最后一次会被当成改动之后的、整个漏掉（2026-11-07 方向探索第 1 轮）。"""
+    if source == "codex" and path:
+        path = codex.rollout_path(path)
     reader = READERS.get(source)
     if not reader or not path or not Path(path).exists():
         return {}
@@ -326,6 +332,8 @@ def touched_workspaces(source, path, cwd=None):
     mtime、大小缓存：observe 每轮判家目录会话、整理循环每 5 分钟编“最近停下的几件事”都要问一遍全部会话，逐段解析原始记录一次要
     几十秒到一百多秒（案例 11-19）；常驻进程里只有变了的会话才重读。读不到原始记录的不缓存。"""
     from .. import store as st
+    if source == "codex" and path:
+        path = codex.rollout_path(path)
     try:
         s = Path(path).stat()
         key = (source, str(path), s.st_mtime, s.st_size)
@@ -372,6 +380,8 @@ def commits(repo, since, until):
 def written(source, path, cwd, starts):
     """{轮次在 starts 里的位置（从 0 起）: [一行一行的说明]}。starts：各轮的开始时间（按轮次排）。
     认不出的来源、找不到的原始记录返回空。"""
+    if source == "codex" and path:
+        path = codex.rollout_path(path)
     reader = READERS.get(source)
     if not reader or not starts or not path or not Path(path).exists():
         return {}

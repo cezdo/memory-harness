@@ -12,6 +12,7 @@ from .turn import Session, Turn
 from ...store import HOME
 from .. import participants
 
+LIVE = True                     # 宿主还在往里写：末轮等会话告一段落再收（sources 的说明）
 ROOT = Path.home() / ".claude/projects"
 SELF_ROOT = HOME / "claude-self-home/projects"   # self 工作区的会话（2026-11-08，design/rhythm/self）：独立配置目录，只装 mh 的钩子和 MCP
 

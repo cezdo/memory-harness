@@ -315,6 +315,10 @@ class StoreTest(unittest.TestCase):
         auth = "RuntimeError('claude -p 失败（1）：Failed to authenticate: OAuth session expired and could not be refreshed')"
         self.assertEqual(outcome(auth)[0], "env_error")
         self.assertFalse(st.counted("content_error", auth))
+        for transport in ("URLError(SSLEOFError(8, 'EOF occurred in violation of protocol'))",
+                          "IncompleteRead(0 bytes read)"):
+            self.assertEqual(outcome(transport)[0], "env_error")
+            self.assertFalse(st.counted("content_error", transport))
         self.assertTrue(st.counted("content_error", "content_error: 没有解析出事件，也没写“无”"))
         self.assertFalse(st.counted("env_error", "HTTP 429"))
         self.assertEqual(outcome("finish_reason: content_filter")[0], "filtered")

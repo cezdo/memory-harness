@@ -187,6 +187,22 @@ class EngramTest(unittest.TestCase):
         self.assertIn("取代：关系另一端的 E 不存在", report)
         self.assertIn("申请：认领它的 act 不属于接收的那一层", report)
 
+    def test_old_event_keeps_segments_after_peer_messages_arrive(self):
+        from .observe.label import COMPACTION
+        session = Session("claude", "old-split", "", cwd="/w")
+        turn = Turn(COMPACTION + "\n\n旧总结第二段", "收尾", commentary=["过程"], closed=True)
+        op = collect.collector(self.conn)
+        collect.save(self.conn, op, session, [turn])
+        occurrence = self.conn.execute("SELECT occurrence FROM turn_detail WHERE session='old-split'").fetchone()[0]
+        old = st.operator(self.conn, "legacy/split", "observe", "observer", legacy=True)
+        born = st.occurrence(self.conn, "act", old, outcome="ok")
+        ev = {"turn": occurrence, "born": born, "segments": json.dumps(["U1", "U2", "A1", "A2"])}
+        before = show.event_segments(self.conn, ev)
+        self.assertEqual([text for _, _, text in before], [COMPACTION, "旧总结第二段", "过程", "收尾"])
+        turn.asides = [{"who": "别的会话", "text": "后来补收的消息", "after": True, "reply": "后来补收的答复"}]
+        collect.save(self.conn, op, session, [turn])
+        self.assertEqual(show.event_segments(self.conn, ev), before)
+
     def test_show(self):
         j, = self._form([self.e1, self.e2])
         text = show.trace(self.conn, f"E{self.e1}")

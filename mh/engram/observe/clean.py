@@ -13,12 +13,11 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 
 from . import label
-from .sources import SOURCES
+from .sources import SOURCES, codex
 from .. import store as st
 
 AGE = 6 * 3600          # 最近这么多秒内动过的不删：可能是刚打开、还没开口的会话
@@ -49,11 +48,13 @@ def empty(turns):
 
 def actual(file):
     """宿主原文件现在在哪：codex 11-03 起把旧 rollout 压成 .jsonl.zst（rollout-migrations），库里记的还是压缩前的路径。"""
-    p = Path(file)
-    if p.is_file():
-        return p
-    z = p.with_name(p.name + ".zst")
-    return z if z.is_file() else None
+    p = codex.rollout_path(file)
+    return p if p.is_file() else None
+
+
+def parse(source, path):
+    mod = SOURCES[source]
+    return codex.parse(path, exact=True) if mod is codex else mod.parse(path)
 
 
 def raw(path):
@@ -61,16 +62,6 @@ def raw(path):
     data = subprocess.run(["zstd", "-dcq", str(path)], capture_output=True, check=True).stdout \
         if path.suffix in (".zst", ".zstd") else path.read_bytes()
     return data.decode("utf-8", errors="replace")
-
-
-def parse(source, path):
-    """解析原文件；codex 的 .zst 先解压到临时文件（codex 的解析只读文本；dsh 的解析自己读 .zstd）。"""
-    if path.suffix != ".zst":
-        return SOURCES[source].parse(path)
-    with tempfile.TemporaryDirectory() as d:
-        tmp = Path(d) / path.stem
-        tmp.write_text(raw(path), encoding="utf-8")
-        return SOURCES[source].parse(tmp)
 
 
 ANSWER = {   # 原文里 assistant 的正文（不是只有工具调用、思考），按宿主的格式逐行认
@@ -156,7 +147,8 @@ def local_empties(roots, cache=None):
     roots = [Path(r) for r in roots]
     new, out = {}, []
     for source in HOSTS:
-        for f in SOURCES[source].files():
+        mod = SOURCES[source]
+        for f in (codex.copies() if mod is codex else mod.files()):
             f = Path(f)
             if not any(f.is_relative_to(r) for r in roots):
                 continue

@@ -4,8 +4,10 @@
 """
 import io
 import json
+import os
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 import unittest
 from pathlib import Path
@@ -143,6 +145,58 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual((got["dsh"]["skipped"], got["dsh"]["turns"]), (0, 1))
         got = collect.run(self.conn, sources=("dsh",), log=io.StringIO(), modules={"dsh": FakeSource(self.file, sess, [a, b])})
         self.assertEqual(got["dsh"]["skipped"], 1)                        # 没再变就跳过
+
+    def test_collect_waits_for_quiet_session(self):
+        """宿主还在写的会话：末轮结束了也等静下来满告一段落时长再收，之前不打标记；接着长出来的部分收得全。"""
+        sess = Session("dsh", "s1", str(self.file), started="2026-01-01T00:00:00Z", cwd="/w")
+        a = Turn("甲", "答甲", closed=True)
+        early, whole = Turn("乙", "等后台任务", closed=True), Turn("乙", "结果在这", ["等后台任务"], closed=True)
+
+        class Live(FakeSource):
+            LIVE = True
+        run = lambda turns: collect.run(self.conn, sources=("dsh",), log=io.StringIO(),
+                                        modules={"dsh": Live(self.file, sess, turns)})["dsh"]
+        said = lambda: [r[0] for r in self.conn.execute(
+            "SELECT x.assistant FROM turn_detail d JOIN turn_text x ON x.id=d.text ORDER BY d.ordinal")]
+        limit = observe.IDLE.get("dsh", observe.IDLE_DEFAULT)
+        age = lambda sec: os.utime(self.file, (time.time() - sec,) * 2)
+        age(limit - 60)
+        self.assertEqual((run([a, early])["turns"], said()), (1, ["答甲"]))       # 前面的轮照收，末轮留着
+        self.assertEqual(run([a, early])["skipped"], 0)                          # 没打标记
+        age(limit + 60)                                                          # 静够了：这时文件里是长全的末轮
+        self.assertEqual((run([a, whole])["turns"], said()), (1, ["答甲", "结果在这"]))
+        self.assertEqual(run([a, whole])["skipped"], 1)
+
+    def test_deferred_last_turn_keeps_session_busy(self):
+        """末轮留着没收的会话还在进行：库里最后一轮开始得再早，也不算告一段落（不预览前半段、不回填引用）。"""
+        start = lambda sec: (datetime.now(timezone.utc) - timedelta(seconds=sec)).isoformat()
+        limit = observe.IDLE.get("dsh", observe.IDLE_DEFAULT)
+        turns = [Turn("甲", "答甲", started=start(limit + 600), closed=True), Turn("乙", "答乙", started=start(600), closed=True)]
+        sess = Session("dsh", "s1", str(self.file), started=start(limit + 600), cwd="/w")
+
+        class Live(FakeSource):
+            LIVE = True
+        collect.run(self.conn, sources=("dsh",), log=io.StringIO(), modules={"dsh": Live(self.file, sess, turns)})
+        op = list(observe.pool_ops(self.conn).values())
+        ready = lambda **kw: [[r["ordinal"] for r in rows] for rows, _ in observe.ready(self.conn, op, **kw)]
+        idle = lambda **kw: [p["idle"] for p in observe.progress(self.conn, **kw)]
+        self.assertEqual((ready(), idle()), ([], [False]))
+        from ...synapse.track import cite
+        first = turns[0].started
+        self.assertIsNone(cite.until(self.conn, "dsh", "s1", 0, first, datetime.now(timezone.utc)))
+        later = datetime.now(timezone.utc) + timedelta(seconds=limit + 1)       # 静够了：照常判
+        self.assertEqual((ready(now=later), idle(now=later)), ([[0]], [True]))
+        self.assertIsNotNone(cite.until(self.conn, "dsh", "s1", 0, first, later))
+
+    def test_idle_limits(self):
+        from .sources import IDLE_DEFAULT, idle_limits
+        by, rest = idle_limits({})
+        self.assertEqual((by["claude"], rest), (65 * 60, 125 * 60))           # 一小时、两小时各加 5 分钟冗余
+        by, rest = idle_limits({"claude": 30, "codex": 90, "default": 240})
+        self.assertEqual((by["claude"], by["codex"], rest), (1800, 5400, 14400))
+        self.assertEqual(IDLE_DEFAULT, observe.IDLE_DEFAULT)
+        self.assertEqual({k for k, m in observe.sources.SOURCES.items() if getattr(m, "LIVE", False)},
+                         {"claude", "codex", "dsh", "agy"})                     # 开关记录、静态导出不等
 
     def test_parse(self):
         table = {"U1": "x", "A1": "y", "A2": "z"}
@@ -422,6 +476,73 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(sorted(s for _, s, _ in got), ["e1", "e2"])
         self.assertEqual(sorted(f.name for f in client.iterdir()), ["sub.jsonl", "talked.jsonl"])
 
+    def test_collect_codex_compressed_rollout(self):
+        from unittest.mock import patch
+        from .sources import codex
+        from . import written_files
+        root = self.dir / "sessions"
+        root.mkdir()
+        raw = root / "history.jsonl"
+        packed = root / "history.jsonl.zst"
+        rows = [
+            ("session_meta", {"id": "archive-test", "cwd": "/workspace", "timestamp": "2026-01-01T00:00:00Z"}),
+            ("response_item", {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "问"}]}),
+            ("response_item", {"type": "custom_tool_call", "name": "exec", "call_id": "a",
+                               "input": 'text(await tools.exec_command({cmd: "cat /workspace/input.md"}))'}),
+            ("response_item", {"type": "message", "role": "assistant", "phase": "final_answer",
+                               "content": [{"type": "output_text", "text": "答"}]}),
+            ("event_msg", {"type": "task_complete"}),
+        ]
+        raw.write_text("".join(json.dumps({"timestamp": "2026-01-01T00:00:00Z", "type": k, "payload": v}) + "\n"
+                               for k, v in rows))
+        os.utime(raw, (1, 1))
+        subprocess.run(["zstd", "-q", "--rm", str(raw)], check=True)
+        os.utime(packed, (1, 1))
+        with patch.object(codex, "ROOTS", [root]):
+            first = collect.run(self.conn, sources=("codex",))["codex"]
+            self.assertEqual((first["files"], first["turns"], first["failed"]), (1, 1, 0))
+            self.assertEqual(collect.run(self.conn, sources=("codex",))["codex"]["skipped"], 1)
+            self.assertEqual(self.conn.execute("SELECT file FROM session_detail").fetchone()[0], str(packed))
+            self.assertEqual(self.conn.execute("SELECT user,assistant FROM turn_text").fetchone()[:], ("问", "答"))
+            self.assertEqual(codex.parse(raw)[1][0].address, {"line": [2, 5]})
+            self.assertIn("/workspace/input.md", written_files.touched("codex", str(raw), "/workspace"))
+            subprocess.run(["zstd", "-dq", str(packed)], check=True)
+            os.utime(raw, (1, 1))
+            self.assertEqual(list(codex.files()), [raw])
+            self.assertEqual(collect.run(self.conn, sources=("codex",))["codex"]["turns"], 0)
+            os.utime(packed, (2, 2))
+            self.assertEqual(list(codex.files()), [packed])
+            self.assertEqual(codex.rollout_path(raw), packed)
+            self.assertEqual(collect.run(self.conn, sources=("codex",))["codex"]["files"], 1)
+            broken = root / "broken.jsonl.zst"
+            broken.write_bytes(packed.read_bytes()[:-4])
+            packed.unlink()
+            self.assertEqual(codex.rollout_path(packed), raw)
+            self.assertEqual(collect.run(self.conn, sources=("codex",), log=io.StringIO())["codex"]["failed"], 1)
+            self.assertIsNone(self.conn.execute("SELECT 1 FROM collect_file WHERE path=?", (str(broken),)).fetchone())
+            self.assertEqual(self.conn.execute("SELECT file FROM session_detail").fetchone()[0], str(raw))
+
+    def test_codex_archive_errors_and_empty_copies_are_per_file(self):
+        from unittest.mock import patch
+        from . import clean
+        from .sources import codex
+        root = self.dir / "sessions"
+        root.mkdir()
+        raw = root / "history.jsonl"
+        packed = root / "history.jsonl.zst"
+        raw.write_text("")
+        subprocess.run(["zstd", "-q", str(raw)], check=True)
+        cache = self.dir / "empties.json"
+        with patch.object(codex, "ROOTS", [root]):
+            self.assertCountEqual(clean.excludes([root], cache)[root], [raw.name, packed.name])
+            answer = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "答"}]}
+            raw.write_text(json.dumps({"type": "response_item", "payload": answer}) + "\n")
+            self.assertEqual(clean.excludes([root], cache)[root], [packed.name])
+            packed.unlink()
+            packed.symlink_to(packed.name)     # 这个归档 stat 就出错，同名明文照收
+            counts = collect.run(self.conn, sources=("codex",), log=io.StringIO())["codex"]
+            self.assertEqual((counts["files"], counts["failed"]), (1, 1))
+
     def test_collect_restart(self):
         """Orca 重启后的固定续接提示（2026-11-06）是宿主注入；程序新认得以前当成 human 的轮，再采时改过来（只从 human 改出去）。"""
         from . import label
@@ -466,6 +587,25 @@ class ObserveTest(unittest.TestCase):
         _, turns = codex.parse(path)
         self.assertEqual([(t.user, t.assistant) for t in turns], [("修正设计", "改好了"), ("再写测试", "写好了")])
         self.assertEqual(turns[0].commentary, ["先读报告"])
+
+    def test_codex_visible_summaries_stay_with_their_turn(self):
+        from .sources import codex
+        def user(text):
+            return {"type": "response_item", "payload": {"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": text}]}}
+        def reasoning(parts):
+            return {"type": "response_item", "payload": {"type": "reasoning", "summary": parts,
+                    "content": [{"type": "text", "text": "unused"}], "encrypted_content": "unused"}}
+        def summary(text):
+            return {"type": "summary_text", "text": text}
+        events = [reasoning([summary("轮前")]), user("甲"),
+                  reasoning([summary("第一段"), {"type": "text", "text": "unused"}, summary(" ")]),
+                  reasoning([summary("第二段"), summary("第三段")]), user("乙"), reasoning([])]
+        path = self.dir / "summaries.jsonl"
+        path.write_text("\n".join(json.dumps(e) for e in events))
+        _, turns = codex.parse(path)
+        self.assertEqual([t.reasoning for t in turns], [["第一段", "第二段", "第三段"], []])
+        self.assertEqual([t.assistant for t in turns], ["", ""])
 
     def test_codex_mcp_tools(self):
         """codex 的 MCP 调用记在 event_msg 的 item_completed（McpToolCall），不走 function_call（2026-11-13）：工具名补成 mcp__服务__工具。"""
@@ -533,6 +673,18 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(shiori.why(str(path), turns[0].address), "agy 夹栞")
         self.assertFalse(turns[1].closed)      # 末尾还在跑工具调用：未结束
         self.assertIn(Path.home() / ".gemini/antigravity-acp", agy.ROOTS)
+        # 客户端推来的快照另起名字：先查它，里面没有的会话还按本机 agy 自己的库
+        mirror = sqlite3.connect(root / "conversation_summaries.mh-laptop.db")
+        mirror.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, "
+                       "parent_conversation_id TEXT, nesting_depth INTEGER)")
+        mirror.commit()
+        self.assertEqual(agy.parse(path)[0].title, "接入 agy")
+        mirror.execute("INSERT INTO conversation_summaries VALUES ('conv-1', '客户端的', '[\"file:///home/u/q\"]', '', 0)")
+        mirror.commit()
+        mirror.close()
+        got = agy.parse(path)[0]
+        self.assertEqual((got.title, got.cwd), ("客户端的", "/home/u/q"))
+        (root / "conversation_summaries.mh-laptop.db").unlink()
         starts = [t.started for t in turns]
         self.assertEqual(written_files.read("agy", str(path), "/home/u/p", starts), {0: ["mh/r.py"], 1: ["design/b.md"]})
         self.assertEqual(written_files.written("agy", str(path), "/home/u/p", starts), {0: ["写了 mh/a.py", "写了 mh/c.py"]})
@@ -637,6 +789,21 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(shiori.wonders(since=t2, conn=self.conn, log=log), [])
         ws_list = shiori.wonders(since=t1, conn=self.conn, log=log)
         self.assertEqual([(x["why"], x["handle"]) for x in ws_list], [("好奇为什么总是写满上限", "L3:T5")])
+
+    def test_shiori_backfill_in_mixed_session(self):
+        from . import shiori
+        log = self.dir / "shiori.jsonl"
+        t = datetime(2026, 11, 29, 10, tzinfo=timezone.utc)
+        session = Session("agy", "mixed", str(self.dir / "missing.jsonl"), started=t.isoformat(), cwd=str(self.dir))
+        turns = [Turn(text, "好", closed=True, started=(t + timedelta(hours=i)).isoformat(), tools=["mcp_mh_shiori"])
+                 for i, text in enumerate(("旧栞", "独处", "备忘"))]
+        collect.save(self.conn, collect.collector(self.conn), session, turns)
+        for i, kind in enumerate(("wonder", "important"), 1):
+            shiori.record(f"新栞{i}", kind, session="mixed", host="agy", cwd=str(self.dir), log=log,
+                          now=t + timedelta(hours=i, minutes=2))
+        recent = shiori.recent(self.conn, st.workspace(str(self.dir)), log=log, now=t + timedelta(hours=3))
+        self.assertEqual([r["why"] for r in recent], ["旧栞", "新栞2"])
+        self.assertEqual([r["why"] for r in shiori.wonders(conn=self.conn, log=log)], ["新栞1"])
 
     def test_zeron_title(self):
         """Zeron 起标题另起的调用（2026-11-07）：唯一一轮是起标题的提示词，记成 kind = title，采集不收。"""
@@ -798,8 +965,8 @@ class ObserveTest(unittest.TestCase):
                        Turn("还在写", "", closed=False, started=recent)], closed_last=False)
         op = observe.operator(self.conn)[0]
         self.assertEqual(observe.ready(self.conn, op, now=now), [])           # 最后一轮 10 分钟前才开始：还没告一段落
-        self.assertEqual(observe.ready(self.conn, op, now=now + timedelta(hours=2)), [])   # dsh 要等 3 小时
-        later = now + timedelta(hours=3)
+        self.assertEqual(observe.ready(self.conn, op, now=now + timedelta(hours=1)), [])   # dsh 要等 125 分钟
+        later = now + timedelta(hours=2)
         (rows, earlier), = observe.ready(self.conn, op, now=later)
         self.assertEqual(([r["ordinal"] for r in rows], earlier), ([0, 1], 0))    # 没写出文字、没结束的不看
         rows = [Turn(f"第{i}", "答", closed=True, started="2026-10-17T11:00:00Z") for i in range(80)]
@@ -1178,7 +1345,7 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual([e["text"] for e in observe.frame(self.conn, "dsh", "a")["events"]], [f"{U}说了一。"])
 
     def test_queue(self):
-        """新会话和再观察资源平等，先到先得（2026-10-19）：新会话在可以预览的那一刻到（dsh：最后一轮开始后 3 小时），
+        """新会话和再观察资源平等，先到先得（2026-10-19）：新会话在可以预览的那一刻到（dsh：最后一轮开始后 125 分钟），
         再观察的在点名范围的那一刻到。"""
         self._collect([Turn("旧", "答", closed=True)], sid="old", started="2026-01-01T00:00:00Z")
         self._collect([Turn("新", "答", closed=True, started="2026-06-01T00:00:00Z")], sid="new", started="2026-06-01T00:00:00Z")
@@ -1190,8 +1357,8 @@ class ObserveTest(unittest.TestCase):
         order = lambda: [k[1] for _, k, _ in observe.queue(self.conn, op, now=now)]
         self.assertEqual(order(), ["new"])                                  # 没有申请：旧的算处理过
         observe.request_reobserve(self.conn, [("dsh", "old")], "再观察", me, at="2026-06-01T04:00:00Z")
-        self.assertEqual(order(), ["new", "old"])                           # 新会话 03:00 就能预览，先到
-        observe.request_reobserve(self.conn, [("dsh", "old")], "再观察", me, at="2026-06-01T02:00:00Z")
+        self.assertEqual(order(), ["new", "old"])                           # 新会话 02:05 就能预览，先到
+        observe.request_reobserve(self.conn, [("dsh", "old")], "再观察", me, at="2026-06-01T01:00:00Z")
         self.assertEqual(order(), ["old", "new"])                           # 更早的申请：再观察先到
         self.assertEqual(observe.queue(self.conn, op, now=now, reobserve=False)[0][1], ("dsh", "new"))
 

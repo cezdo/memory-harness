@@ -96,7 +96,7 @@ Memory Harness 中的 engram 是 SSD：全部经历，包括经过、理由、�
 
 ## 开始使用
 
-需要 Linux 或 macOS、Python 3.11 以上（macOS 用 Homebrew 的 `python@3.12`），以及已登录的 [Codex CLI](https://github.com/openai/codex)：观察和形成默认走它。接 dsh 另要 `zstd` 命令。不用安装包，克隆下来直接跑；宿主的钩子也指向这个检出。
+需要 Linux 或 macOS、Python 3.11 以上（macOS 用 Homebrew 的 `python@3.12`），以及已登录的 [Codex CLI](https://github.com/openai/codex)：观察和形成默认走它。读取 dsh 或 Codex 已压缩的会话原件需要 `zstd` 命令。不用安装包，克隆下来直接跑；宿主的钩子也指向这个检出。
 
 ```sh
 git clone <仓库地址> ~/memory-harness
@@ -108,9 +108,11 @@ python3 -m mh rhythm --register --apply  # 装观察、形成、整理三个常�
 systemctl --user start memory-harness-observe memory-harness-form memory-harness-tidy   # 只有 Linux 要；macOS 装完即起
 ```
 
-对话告一段落（Codex 两小时、dsh 三小时、其余一小时没有新消息）后才会被观察、形成，之后能回想起来。默认粗读用 Luna、精读用 Terra；Luna 做粗读够用，Terra、Sol 读得更好，换法见使用说明。实例配置、模型和可选工具见 [安装、配置与接入](design/global/使用.md)；别的宿主让你的助手照 [接入手册](design/synapse/接入.md) 接。
+对话告一段落（Claude Code 65 分钟、其余 125 分钟没有新消息）后才会收全、观察、形成，之后能回想起来。默认粗读用 Luna、精读用 Terra；Luna 做粗读够用，Terra、Sol 读得更好，换法见使用说明。实例配置、模型和可选工具见 [安装、配置与接入](design/global/使用.md)；别的宿主让你的助手照 [接入手册](design/synapse/接入.md) 接。
 
 只想要一个 `mh` 命令时可以装进虚拟环境：`python3 -m venv .venv && .venv/bin/pip install .`。
+
+已经装过旧版本的，按使用说明的[升级](design/global/使用.md#升级)走一遍。
 
 想了解内部结构、来源追溯和修正机制，见[设计文档](design/INDEX.md)。文档区分当前实现与后续方向。
 

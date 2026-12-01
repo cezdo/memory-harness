@@ -5,19 +5,21 @@
 - 每一轮在采集时就定好来源：开头是用户的话（human）、宿主注入（host：通知、打断、命令、压缩）、脚本发起（script），
   还是主会话自己的表达（main：开关记录里的 yorimichi）；
 - 结束标记、分叉点、非正常结束、别的会话发来的消息（asides，不成轮）记在 turn_detail；之后的更正只从无到有，位置对上、内容不同的不写（原文只追加）；
-- 新会话开始不满 FRESH 不收，也不标记文件，下一轮再看（测试、误开的会话在窗口内删掉就不会进来）。
+- 新会话开始不满 FRESH 不收，也不标记文件，下一轮再看（测试、误开的会话在窗口内删掉就不会进来）；
+- 末轮等会话告一段落再收（sources 的 IDLE），收早了接着长出来的部分进不来。
 """
 import json
 import sys
 from datetime import datetime, timezone
 
 from . import label
-from .sources import FRESH, SOURCES, switch, young
+from .sources import FRESH, SOURCES, codex, quiet, switch, young
 from .. import store as st
 from ..store import NA, UNKNOWN, iso, occurrence, operator
 from ..store.delete import deleted
 from ..store.instance import unplugged
 
+LIVE_MARK = ":live"                    # collect_file.parser 的尾巴：这个文件采集时还没静下来、末轮留着（observe.writing 认）
 SCRIPT_PREFIX = "（定时任务"          # 脚本、定时任务发起的轮次（见 synapse.hosts.HOST）
 HOST_KINDS = {"通知": "notification", "打断": "interrupt", "命令": "command", "压缩": "compaction", "重启": "restart"}
 COLLECTOR = "observe/collect-v5"         # v2（2026-10-17）：开关记录作为一个来源收进来；v3（2026-10-30）：联想开关、yorimichi 也收，yorimichi 的 origin 是 main；
@@ -56,9 +58,9 @@ def mark(conn, path, s=None, parser=COLLECTOR):
     conn.execute("INSERT OR REPLACE INTO collect_file(path,size,mtime,parser) VALUES(?,?,?,?)", (str(path), s.st_size, s.st_mtime, parser))
 
 
-def save(conn, op, session, turns, log=None):
-    """写一个会话。末尾还没结束的一轮留到下次。返回 (新轮次, 新原文, 更正)。"""
-    if turns and not turns[-1].closed:
+def save(conn, op, session, turns, log=None, settled=True):
+    """写一个会话。末尾还没结束的一轮留到下次；settled=False（会话还没告一段落）时末轮结束了也留着。返回 (新轮次, 新原文, 更正)。"""
+    if turns and not (settled and turns[-1].closed):
         turns = turns[:-1]
     s = session
     if s.kind != "user":            # 只采人直接参与的主会话（用户 11-06）：子代理、codex 的自动审查没有读的一方，宿主原文件还在
@@ -149,12 +151,17 @@ def run(conn, sources=tuple(SOURCES), force=False, fresh=FRESH, log=sys.stderr, 
             n["unplugged"] += len(found) - len(kept)
             if found and not kept:
                 continue                    # 不打标记：以后从名单里拿掉，下一轮照常补采
+            settled = not getattr(mod, "LIVE", False) or quiet(name, before.st_mtime, now)
             for session, turns in kept:
-                t, x, f = save(conn, op, session, turns, log)
+                t, x, f = save(conn, op, session, turns, log, settled)
                 n["turns"] += t
                 n["texts"] += x
                 n["fixed"] += f
-            mark(conn, path, before, parser)
+            # 没静下来的记成还在写：和解析版本对不上，下一轮照样再读，静够了收末轮
+            mark(conn, path, before, parser if settled else parser + LIVE_MARK)
+            if mod is codex and (other := codex.alternate(path)) is not None:
+                # 只留实际读取的那份。归档或恢复明文后须重读，session_detail.file 才会跟上。
+                conn.execute("DELETE FROM collect_file WHERE path=?", (str(other),))
             n["files"] += 1
         conn.commit()
         totals[name] = n

@@ -4,7 +4,7 @@
 
 ## Install and check
 
-You need Linux or macOS and Python 3.11 or later (Homebrew `python@3.12` on macOS; the system one is too old); connecting dsh also needs the `zstd` command. Core storage, reading and tests use only the standard library. Clone the repository and run it in place, without installing a package: host hooks and resident services point at this checkout, so rerun `mh hosts` and `mh rhythm --register` if you move it.
+You need Linux or macOS and Python 3.11 or later (Homebrew `python@3.12` on macOS; the system one is too old). Reading dsh logs or compressed Codex history requires the `zstd` command. Core storage, reading and tests use only the standard library. Clone the repository and run it in place, without installing a package: host hooks and resident services point at this checkout, so rerun `mh hosts` and `mh rhythm --register` if you move it.
 
 ```sh
 git clone <repository-url> ~/memory-harness
@@ -26,7 +26,29 @@ In this guide `mh` means `python3 -m mh` inside the checkout. If you only want t
 1. **Connect hosts**: `mh hosts` shows what is missing and `mh hosts --apply` installs it; restart the hosts, and trust new Codex hooks in `/hooks`. Claude Code, Codex, dsh and AGY are supported; the [integration manual](../synapse/接入.md) (Chinese) lists what gets written, and how to connect other harnesses.
 2. **Models**: log in to the Codex CLI. By default preview and formation use Sol, rough reading Luna and precise reading Terra. Luna is adequate for rough reading; Terra and Sol read better: set `rough_model = "terra-codex-rough"` and `deep_model = "sol-codex-deep"` under `[observe]` in the instance configuration. Observation and formation send conversation content to the chosen model provider.
 3. **Resident loops**: preview with `mh rhythm --register`, add `--apply` to install. On Linux also run `systemctl --user start memory-harness-observe memory-harness-form memory-harness-tidy`; macOS starts them on install. The service PATH is built from the host commands found at registration time, so register again after installing a new one.
-4. **Check**: a conversation is observed and formed after it pauses (no new messages for two hours in Codex, three in dsh, one elsewhere). `mh observe` and `mh form` run one batch with logs; then try `mh evoke <word>` or ask your assistant to recall.
+4. **Check**: a conversation’s last turn is collected, and the conversation observed and formed, after it pauses (no new messages for 65 minutes in Claude Code, 125 elsewhere; change with `[observe.idle_minutes]` in the instance configuration). `mh observe` and `mh form` run one batch with logs; then try `mh evoke <word>` or ask your assistant to recall.
+
+## Upgrading
+
+Pull the new code into the same checkout, then switch hosts and services over to it. The instance configuration and database live outside the checkout and carry over.
+
+```sh
+cd ~/memory-harness
+git pull
+python3 -m mh check --brief      # integrity checks
+python3 -m mh hosts              # show which integrations need replacing; writes nothing
+python3 -m mh hosts --apply      # replace them (configs are backed up)
+python3 -m mh rhythm --register  # add --apply if the service files changed
+```
+
+Then restart running hosts and resident services. In Codex, trust the hooks whose command changed again in `/hooks`.
+
+- Linux: `systemctl --user try-restart 'memory-harness-*'` restarts only the services that are running.
+- macOS: `for s in ~/Library/LaunchAgents/memory-harness-*.plist; do launchctl kickstart -k "gui/$(id -u)/$(basename "$s" .plist)"; done`. A service whose file changed needs `launchctl bootout` followed by `launchctl bootstrap` to read the new file.
+
+If you installed the `mh` command into a virtual environment, run `.venv/bin/pip install .` again. In a server and client deployment, upgrade both machines.
+
+Coming from `0.1.2a10` or earlier: `mh hosts` is new in `0.1.2a11`. It replaces in place what the older installers wrote and keeps commands you wrapped yourself (see the [integration manual](../synapse/接入.md#内置宿主), Chinese). Precise and rough reading now default to Codex (Terra and Luna); previously they used the DeepSeek API and Terra. To keep those, set `deep_model = "deepseek-api-deep"` and `rough_model = "terra-codex-rough"` under `[observe]` in the instance configuration. Switching models affects only turns not yet read; nothing already read is read again.
 
 ## Instance configuration
 

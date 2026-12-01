@@ -53,6 +53,14 @@ def tunnel(listening, code):
     return ("ok", "通，协议端在") if code in LIVE else ("warn", f"隧道在，协议端没应（{code or '没回'}）")
 
 
+def project_notes(name):
+    """项目有对应文档时才收它的事项和案例。"""
+    try:
+        return (REPO / "design/global" / name).read_text()
+    except FileNotFoundError:
+        return ""
+
+
 def runbook_state(text):
     """runbook 一项的正文 → (state, 下一步, 在等什么)：写了“下一步：”的是 next，写了“等……”的是 wait，都没有是 open。"""
     nxt = re.search(r"下一步[：:]([^。；]*)", text)
@@ -214,7 +222,7 @@ def collect(now=None, home=HOME, cfg=SHOW):
         elif ln.startswith("\t"):
             touched.setdefault(ln[1:], cur)
     sec = None
-    for ln in (REPO / "design/global/runbook.md").read_text().splitlines():
+    for ln in project_notes("runbook.md").splitlines():
         if ln.startswith("## "):
             sec = re.sub(r"（.*", "", ln[3:]).strip()
         m = re.match(r"\s*- \[ \] (\S+) (.*)", ln)
@@ -232,7 +240,7 @@ def collect(now=None, home=HOME, cfg=SHOW):
         add(kind="机器", title=h["name"], state="ok" if h["ok"] else "bad", **{k: v for k, v in h.items() if k not in ("name", "ok")})
 
     # 最近的案例
-    for ln in [x for x in (REPO / "design/global/案例.md").read_text().splitlines() if re.match(r"- \d\d-\d\d · ", x)][:6]:
+    for ln in [x for x in project_notes("案例.md").splitlines() if re.match(r"- \d\d-\d\d · ", x)][:6]:
         m = re.match(r"- (\d\d-\d\d) · \[(.*?)\]", ln)
         if m:
             add(kind="案例", title=m[2], body=m[1])
