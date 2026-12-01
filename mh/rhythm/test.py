@@ -6,10 +6,13 @@ python3 -m unittest mh.rhythm.test
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from . import _form_inputs, _requests_to, _rest, _touched, form_loop, lock, observe_loop, pick, tidy_once
 from .. import rhythm
@@ -60,6 +63,32 @@ class RhythmTest(unittest.TestCase):
         self.assertEqual(tidy_once(None, log=log, tasks=tasks, state=state, now=1030), [])          # 都没到周期
         self.assertEqual(tidy_once(None, log=log, tasks=tasks, state=state, now=1070), ["快", "坏"])  # 一天一次的还没到
         self.assertEqual(ran, ["ok", "ok", "ok"])
+
+    def test_tidy_vector_only_uses_default_database(self):
+        from ..synapse import pull
+        from ..synapse.pull import vector
+
+        task = next(task for task in rhythm.TIDY if task[3] is rhythm._vector)
+        default = self.dir / "engram.db"
+        state, log = self.dir / "tidy-state.json", io.StringIO()
+        with (patch.object(st, "DEFAULT_DB", default),
+              patch.object(vector, "ENABLED", True),
+              patch.object(pull, "layers") as layers,
+              patch.object(vector, "_post", return_value={}) as post):
+            for db in (self.dir / "scratch.db", ":memory:"):
+                with closing(sqlite3.connect(db)) as conn:
+                    tidy_once(conn, log=log, tasks=[task], state=state, now=1000)
+                state.unlink()
+            layers.assert_not_called()
+            post.assert_not_called()
+
+            layers.return_value.stmts = {}
+            layers.return_value.nodes = {}
+            with closing(sqlite3.connect(default)) as conn:
+                tidy_once(conn, log=log, tasks=[task], state=state, now=1000)
+                layers.assert_called_once_with(conn)
+            post.assert_called_once_with("/active", {"ids": []}, 60)
+            self.assertNotIn("出错", log.getvalue())
 
     def test_pick(self):
         """预览按额度选模型（2026-10-20）：周额度用得少的先；5 小时快用完、用不了的往后；读不到的最后。"""

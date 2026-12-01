@@ -105,9 +105,9 @@ def _self(conn, log):
 
 def _vector(conn, log):
     """检索面的向量一路（Synapse v0.33）：把新写的陈述、改了名的话题补进向量服务，报在场名单。
-    联想的钩子每轮只查不同步，靠这里跟上；没配 [vector] 就什么也不做。"""
+    联想的钩子每轮只查不同步，靠这里跟上；只同步实例默认库。"""
     from ..synapse.pull import layers, vector
-    if not vector.ENABLED:
+    if not vector.enabled_for(conn):
         return ""
     done, left = vector.sync(layers(conn), limit=2000, timeout=60)
     return f"向量补了 {done} 条" + (f"，还缺 {left} 条" if left else "") if done or left else ""

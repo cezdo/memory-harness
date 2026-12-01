@@ -1102,6 +1102,63 @@ class FormTest(unittest.TestCase):
             self._run(self._fakes([], [], ["挂到：新线 X 升级｜为什么：新的"]))
         self.assertEqual(self.conn.execute("SELECT count(*) FROM attachment").fetchone()[0], 1)
 
+    def test_batch_skips_attach_waiting_for_workspace(self):
+        """等待工作区确认的挂线不占批次，手动确认后还能续跑。"""
+        cwd = "/home/u/.zeron/worktrees/zeron/gone"
+        t = "2026-10-17T08:00:00Z"
+        a = self._session("waiting", t, cwd=cwd)
+        b = self._session("ready", "2026-10-17T09:00:00Z")
+
+        def attached():
+            return [r[0] for r in self.conn.execute(
+                "SELECT e.session FROM attachment a JOIN session_entry e ON e.id=a.entry ORDER BY a.id")]
+
+        first = self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL], [])
+        self._run(first, limit=1)
+        self.assertEqual(len(first["label"].prompts), 1)
+        self.assertEqual(attached(), [])
+        self.assertEqual(form.redo(self.conn), [])
+
+        second = self._fakes([PACK.format(a=b[0], b=b[1])], [LABEL], ["挂到：新线 后续｜为什么：新的目标"])
+        self._run(second, limit=1)
+        self.assertEqual(attached(), ["ready"])
+        self.assertEqual(form.redo(self.conn), [])
+
+        with patch.dict(st.SESSION_WORKSPACE, {("dsh", "waiting"): "zeron"}):
+            resume = self._fakes([], [], ["挂到：新线 确认｜为什么：工作区已确认"])
+            self._run(resume, limit=1)
+            self._run(resume, limit=1)
+        self.assertEqual(attached(), ["ready", "waiting"])
+        self.assertEqual(len(resume["attach_lines"].prompts), 1)
+
+    def test_batch_preserves_continuation_wait_without_blocking_other_session(self):
+        cwd = "/home/u/.zeron/worktrees/zeron/gone"
+        t = "2026-10-17T08:00:00Z"
+        a = self._session("waiting", t, cwd=cwd)
+        self._run(self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL]), limit=1)
+
+        tail_id = self._more("waiting", t, cwd=cwd)[0]
+        tail = f"名字：回退\n主题：加回退\n### 陈述1\n{U}要加回退。\n来源：E{tail_id}\n"
+        tail_models = self._fakes([tail])
+        self._run(tail_models, limit=1)
+        self.assertEqual(len(tail_models["pack"].prompts), 1)
+        unit = ("dsh", "waiting", tail_id)
+        h = form.history(self.conn)
+        self.assertIn(("pack", unit), h.ok)
+        self.assertNotIn(("label", unit), h.ok)
+
+        b = self._session("ready", "2026-10-17T11:00:00Z")
+        self._run(self._fakes([PACK.format(a=b[0], b=b[1])], [LABEL],
+                              ["挂到：新线 后续｜为什么：新的目标"]), limit=1)
+        self.assertEqual([r[0] for r in self.conn.execute(
+            "SELECT e.session FROM attachment a JOIN session_entry e ON e.id=a.entry")], ["ready"])
+        self.assertNotIn(("label", unit), form.history(self.conn).ok)
+
+        with patch.dict(st.SESSION_WORKSPACE, {("dsh", "waiting"): "zeron"}):
+            self._run(self._fakes([], [], ["挂到：新线 确认｜为什么：工作区已确认"]), limit=1)
+            self._run(self._fakes([], [LABEL]), limit=1)
+        self.assertIn(("label", unit), form.history(self.conn).ok)
+
     def test_cross_workspace_attach(self):
         """在 proj 开、碰过 other 3 处以上的会话，other 的线进候选、挂得上，输入里写明工作区线索；碰得少的挂上去算错（2026-10-26）。"""
         from unittest import mock

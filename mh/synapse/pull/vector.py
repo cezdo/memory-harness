@@ -73,8 +73,13 @@ def _main_db(conn):
         return False
 
 
+def enabled_for(conn):
+    """只让当前实例的默认库使用本实例配置的向量服务。"""
+    return ENABLED and _main_db(conn)
+
+
 def _ready(L):
-    if not ENABLED or time.time() < _STATE["down_until"] or not _main_db(L.conn):
+    if time.time() < _STATE["down_until"] or not enabled_for(L.conn):
         return False
     if getattr(L, "_vector_synced", False):
         return True
@@ -94,7 +99,7 @@ def _down(e):
 
 def align(conn, clauses, items, timeout=TIMEOUT):
     """每个事件对到最像的分句（relive 的来源按分句排，2026-11-05）。→ [分句序号…]，用不了返回 None（照旧按 form 写下的顺序）。"""
-    if not ENABLED or len(clauses) < 2 or not items or time.time() < _STATE["down_until"] or not _main_db(conn):
+    if len(clauses) < 2 or not items or time.time() < _STATE["down_until"] or not enabled_for(conn):
         return None
     try:
         best = _post("/align", {"clauses": clauses, "items": items}, timeout)["best"]
@@ -106,7 +111,7 @@ def align(conn, clauses, items, timeout=TIMEOUT):
 
 def search(conn, text, k=50, prefix="s:", timeout=1.5):
     """只查、不同步（联想的钩子用：每一轮都要等它，同步交给整理循环）。返回 [(编号, 分数)…]，用不了返回 None。"""
-    if not ENABLED or not text.strip() or time.time() < _STATE["down_until"] or not _main_db(conn):
+    if not text.strip() or time.time() < _STATE["down_until"] or not enabled_for(conn):
         return None
     try:
         return [(k_, s) for k_, s in _post("/search", {"text": text, "k": k, "prefix": prefix}, timeout)["hits"]]
