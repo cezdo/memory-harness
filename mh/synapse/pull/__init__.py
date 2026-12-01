@@ -114,9 +114,9 @@ class Layers:
 
     def __init__(self, conn):
         self.stamp = stamp(conn)
-        pool = form.pool(conn)
-        self.nodes = dict(pool)
-        for sid, e in form.entries(conn).items():
+        entries = form.entries(conn)
+        self.nodes = form.pool(conn, entry_rows=entries)
+        for sid, e in entries.items():
             self.nodes.setdefault(sid, e)                      # 还没挂上线的会话入口也能取到
         self.kids = defaultdict(list)
         for nid, n in self.nodes.items():

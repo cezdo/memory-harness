@@ -543,7 +543,7 @@ def line_words(pool, line):
     return {"lists": [[pool[line]["name"]]] + [g["items"] for g in groups if len(g["kids"]) >= need], "constraints": []}
 
 
-def pool(conn):
+def pool(conn, *, entry_rows=None):
     """检索和挂线用的池：骨架节点（k-…）、话题线（L…）、挂上了线的会话入口（T…）。"""
     out = {}
     registry = skeleton.adopted(conn)
@@ -563,7 +563,7 @@ def pool(conn):
         out[f"L{r['id']}"] = {"id": f"L{r['id']}", "kind": "line", "name": r["name"], "topic": "", "stops": [], "date": "",
                                "words": {"lists": [], "constraints": []}, "ws": st.canonical(r["workspace"]), "parent": parent,
                                "node": node, "row": r["id"]}
-    for fid, f in entries(conn).items():
+    for fid, f in (entries(conn) if entry_rows is None else entry_rows).items():
         if f["parent"]:
             out[fid] = f
     for lid in [k for k, e in out.items() if e["kind"] == "line"]:

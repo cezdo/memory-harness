@@ -51,6 +51,15 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         return self.conn.execute("SELECT o.inputs, d.* FROM use_detail d JOIN occurrence o ON o.id=d.occurrence "
                                  "WHERE d.session='t' ORDER BY o.id").fetchall()
 
+    def test_layers_shares_entry_snapshot(self):
+        from unittest.mock import patch
+        from ...engram import form
+        with patch.object(form, "entries", wraps=form.entries) as entries:
+            layers = pull.Layers(self.conn)
+        entries.assert_called_once_with(self.conn)
+        self.assertEqual(layers.where("T1"), "L1:T1")
+        self.assertTrue(layers.stmts)
+
     def test_switched_off_like_missing(self):
         """/no-observe 以后，已经形成的也读不到，和没有一样（审查 05，2026-10-28）：直接给话题、陈述（会话里的、线里的）、E 的句柄，
         得到的和不存在的句柄一样；/do-observe 以后回来。"""
