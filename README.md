@@ -87,21 +87,30 @@ Memory Harness 中的 engram 是 SSD：全部经历，包括经过、理由、�
 
 ## 现状
 
-项目仍在持续开发，主要面向 Linux、中文对话和本地使用。
+项目仍在持续开发，支持 Linux 和 macOS，主要面向中文对话和本地使用。
 
 - **已经能用**：采集、观察、形成会话记录和话题线、手记推送、MCP 回想、足迹与反馈、完整性检查。
 - **还在做**：从会话记录和话题线自动形成认知、Atlas 地图重建、统一的节律调度。逐轮联想按助手记下的 yorimichi（0–3）送达，用户可以按会话关掉。
 
-内置的 Claude Code、Codex、dsh、AGY 适配是开箱即用的范例。接入别的 harness 时，照着它们写自己的适配即可。
+内置的 Claude Code、Codex、dsh、AGY 适配开箱即用。接别的 harness 时，让你的助手照 [接入手册](design/synapse/接入.md) 和这几个适配来写。
 
 ## 开始使用
 
+需要 Linux 或 macOS、Python 3.11 以上（macOS 用 Homebrew 的 `python@3.12`），以及已登录的 [Codex CLI](https://github.com/openai/codex)：观察和形成默认走它。接 dsh 另要 `zstd` 命令。不用安装包，克隆下来直接跑；宿主的钩子也指向这个检出。
+
 ```sh
-python3 -m pip install --no-cache-dir --no-build-isolation .
-mh --help
+git clone <仓库地址> ~/memory-harness
+cd ~/memory-harness
+python3 -m mh check --brief              # 建空库，跑完整性检查
+python3 -m mh hosts                      # 看本机的 Claude Code、Codex、dsh、AGY 各缺什么
+python3 -m mh hosts --apply              # 接上（改配置前备份），然后重启宿主
+python3 -m mh rhythm --register --apply  # 装观察、形成、整理三个常驻循环
+systemctl --user start memory-harness-observe memory-harness-form memory-harness-tidy   # 只有 Linux 要；macOS 装完即起
 ```
 
-需要 Python 3.11 或更新版本。实例配置、模型调用、宿主接入和可选工具见 [安装、配置与接入](design/global/使用.md)。
+对话告一段落（Codex 两小时、dsh 三小时、其余一小时没有新消息）后才会被观察、形成，之后能回想起来。默认粗读用 Luna、精读用 Terra；Luna 做粗读够用，Terra、Sol 读得更好，换法见使用说明。实例配置、模型和可选工具见 [安装、配置与接入](design/global/使用.md)；别的宿主让你的助手照 [接入手册](design/synapse/接入.md) 接。
+
+只想要一个 `mh` 命令时可以装进虚拟环境：`python3 -m venv .venv && .venv/bin/pip install .`。
 
 想了解内部结构、来源追溯和修正机制，见[设计文档](design/INDEX.md)。文档区分当前实现与后续方向。
 

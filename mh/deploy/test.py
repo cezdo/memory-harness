@@ -278,7 +278,13 @@ class Install(unittest.TestCase):
 
     def test_relay(self):
         """relay（X10）：没编、源码比二进制新都是“缺”；没有 cargo 要人装；编好且不旧算好。"""
-        import os
+        from unittest.mock import patch
+        source = self.root / "crate"
+        source.mkdir()
+        manifest = source / "Cargo.toml"
+        manifest.touch()
+        os.utime(manifest, (2, 2))
+        self.enterContext(patch.object(self.install, "RELAY_SRC", source))
         root = self.root / "tools"
         s = self.install.relay_step(root, which=lambda t: "/bin/cargo")
         self.assertEqual(s.state, self.install.TODO)
@@ -287,10 +293,9 @@ class Install(unittest.TestCase):
         out.write_text("")
         os.utime(out, (1, 1))                                          # 比源码旧
         self.assertEqual(self.install.relay_step(root, which=lambda t: "/bin/cargo").state, self.install.TODO)
-        os.utime(out, None)
+        os.utime(out, (3, 3))
         self.assertEqual(self.install.relay_step(root, which=lambda t: None).state, self.install.OK)
         out.unlink()
-        from unittest.mock import patch
         with patch.object(Path, "home", lambda: self.root):
             self.assertEqual(self.install.relay_step(root, which=lambda t: None).state, self.install.HUMAN)
 
@@ -394,6 +399,20 @@ class Install(unittest.TestCase):
                                  env={"CLAUDE_CODE_SESSION_ID": "s1"})[-1]
         self.assertIn("mh-relay", claude)
         self.assertIn("CLAUDE_CODE_SESSION_ID=s1", claude)
+
+
+class Entry(unittest.TestCase):
+    def test_importing_main_runs_nothing(self):
+        """装出来的 `mh` 先 import mh.__main__ 再调 main()：import 本身不能执行命令（原来每条命令跑两遍，2026-12-01）。"""
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.argv = ['mh', '--help']; import mh.__main__"],
+                           cwd=repo, capture_output=True, text=True, check=True)
+        self.assertEqual(r.stdout, "")
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.argv = ['mh', '--help']; from mh.__main__ import main; main()"],
+                           cwd=repo, capture_output=True, text=True)
+        self.assertEqual(r.stdout.count("usage: mh"), 1)
 
 
 class Push(unittest.TestCase):

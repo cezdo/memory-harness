@@ -13,8 +13,8 @@
 - 只认整条消息就是命令的写法；讨论里提到 /no-observe 不算。
 """
 import json
-import os
 import re
+import shlex
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +27,7 @@ OLD = ("mh/engram/observe/switch/",)    # 搬家前的位置：宿主里指向�
 _CLAUDE = re.compile(r"<command-name>\s*/(no|do)-observe\s*</command-name>")
 _PLAIN = re.compile(r"[/$](no|do)-observe")
 NAMES = ("no-observe", "do-observe")
+SCRIPTS = ("mh/engram/observe/switch/hook.py",)      # 认得出是本模块钩子的脚本位置
 
 
 def switch(user):
@@ -75,70 +76,77 @@ def history(conn):
 
 
 def _link(src, dst, apply):
-    if dst.is_symlink() and dst.resolve() == src.resolve():
-        return None
-    if dst.is_symlink() and any(o in str(Path(os.readlink(dst))) for o in OLD):    # 指向搬家前的位置：换掉
-        if apply:
-            dst.unlink()
-            dst.symlink_to(src)
-        return f"{dst} → {src}（原来指向旧位置）"
-    if dst.exists() or dst.is_symlink():
-        raise FileExistsError(f"{dst} 已存在且不是指向 {src} 的链接，先看清再处理")
-    if apply:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.symlink_to(src)
-    return f"{dst} → {src}"
+    from ....synapse.hosts import link
+    return link(src, dst, apply, moved=[o + "/".join(src.parts[-2:]) for o in OLD])      # 搬家前：<模块>/claude|codex/<名字>
 
 
 def _hook(path, command, host, event="UserPromptSubmit", backed=None, apply=False):
     """把钩子加进宿主的 event（已经有就不动）；改之前留一份备份。backed：这次安装已经备份过的文件，同一个文件只备份一次
     （开关和叫醒两个钩子改同一份配置，备份名精确到秒，跨秒时会多出一份）。apply=False 只列要做什么。"""
+    from ....synapse.hosts import has_hook, repoint, write
     data = json.loads(path.read_text()) if path.exists() else {}
     groups = data.setdefault("hooks", {}).setdefault(event, [])
-    if any(str(HERE / "hook.py") in h.get("command", "") for g in groups for h in g.get("hooks", [])):
+    moved = repoint([g.get("hooks", []) for g in groups], SCRIPTS, command)
+    groups[:] = [g for g in groups if g.get("hooks") != []]
+    there = has_hook([g.get("hooks", []) for g in groups], SCRIPTS, command)
+    if there and not moved:
         return None
     if apply:
         if path.exists() and (backed is None or path not in backed):
             shutil.copy2(path, path.with_name(f"{path.name}.bak-observe-switch-{datetime.now():%Y%m%d-%H%M%S}"))
             if backed is not None:
                 backed.add(path)
-        groups.append({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    return f"{path}：{event} 加了 {host} 的{'开关' if event == 'UserPromptSubmit' else '叫醒'}钩子"
+        if not there:
+            groups.append({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    return f"{path}：{event} {'换了' if there else '加了'} {host} 的{'开关' if event == 'UserPromptSubmit' else '叫醒'}钩子"
 
 
 def _agy_hook(path, command, event="PreInvocation", backed=None, apply=False):
     """把钩子加进 agy 的 ~/.gemini/config/hooks.json（顶层是组名 memory-harness，PreInvocation / Stop 是扁平列表）。"""
+    from ....synapse.hosts import has_hook, repoint, write
     data = json.loads(path.read_text()) if path.exists() else {}
     entries = data.setdefault("memory-harness", {}).setdefault(event, [])
-    if any(command == h.get("command", "") for h in entries):
+    moved = repoint([entries], SCRIPTS, command)
+    there = has_hook([entries], SCRIPTS, command)
+    if there and not moved:
         return None
     if apply:
         if path.exists() and (backed is None or path not in backed):
             shutil.copy2(path, path.with_name(f"{path.name}.bak-observe-switch-{datetime.now():%Y%m%d-%H%M%S}"))
             if backed is not None:
                 backed.add(path)
-        entries.append({"type": "command", "command": command, "timeout": 5})
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-    return f"{path}：{event} 加了 agy 的{'开关' if event == 'PreInvocation' else '叫醒'}钩子"
+        if not there:
+            entries.append({"type": "command", "command": command, "timeout": 5})
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    return f"{path}：{event} {'换了' if there else '加了'} agy 的{'开关' if event == 'PreInvocation' else '叫醒'}钩子"
 
 
-def install(home=Path.home(), python="/usr/bin/python3", apply=False):
+def install(home=Path.home(), python=None, apply=False, hosts=("claude", "codex", "agy")):
     """装 Claude Code 命令、codex / agy skill（符号链接到 `mh/skills/`，改仓库即生效）和各宿主的开关钩子、叫醒钩子（Stop）。
     apply=False 只列要做什么；宿主里指向搬家前位置的链接就地换掉。codex 的新钩子要用户在 codex 里信任一次才会运行。
     dsh 的 bundle 要挂进 web profile、重启 dsh web，不在这里做（宿主由用户重启）。返回做了什么。"""
     done = []
+    where = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json", "agy": ".gemini/config/hooks.json"}
     for name in NAMES:
-        done.append(_link(SKILL / name / "claude" / f"{name}.md", home / ".claude/commands" / f"{name}.md", apply))
-        done.append(_link(SKILL / name / "codex" / name, home / ".codex/skills" / name, apply))
-        done.append(_link(SKILL / name / "codex" / name, home / ".gemini/config/skills" / name, apply))
-    hook, backed = HERE / "hook.py", set()
-    done.append(_hook(home / ".claude/settings.json", f"{python} -I -S {hook} claude", "Claude Code", backed=backed, apply=apply))
-    done.append(_hook(home / ".codex/hooks.json", f"{python} -I -S {hook} codex", "codex", backed=backed, apply=apply))
-    done.append(_agy_hook(home / ".gemini/config/hooks.json", f"{python} -I -S {hook} agy", "PreInvocation", backed, apply))
-    done.append(_hook(home / ".claude/settings.json", f"{python} -I -S {hook} claude stop", "Claude Code", "Stop", backed, apply))
-    done.append(_hook(home / ".codex/hooks.json", f"{python} -I -S {hook} codex stop", "codex", "Stop", backed, apply))
-    done.append(_agy_hook(home / ".gemini/config/hooks.json", f"{python} -I -S {hook} agy stop", "Stop", backed, apply))
+        if "claude" in hosts:
+            done.append(_link(SKILL / name / "claude" / f"{name}.md", home / ".claude/commands" / f"{name}.md", apply))
+        for host, folder in (("codex", ".codex/skills"), ("agy", ".gemini/config/skills")):
+            if host in hosts:
+                done.append(_link(SKILL / name / "codex" / name, home / folder / name, apply))
+    if python is None:
+        from ....synapse.hosts import python as host_python
+        python = host_python()
+    hook, backed = shlex.quote(str(HERE / "hook.py")), set()      # 检出、解释器的路径都可能带空格
+    python = shlex.quote(python)
+    for host in ("claude", "codex", "agy"):
+        if host not in hosts:
+            continue
+        path, label = home / where[host], {"claude": "Claude Code"}.get(host, host)
+        if host == "agy":
+            done.append(_agy_hook(path, f"{python} -I -S {hook} agy", "PreInvocation", backed, apply))
+            done.append(_agy_hook(path, f"{python} -I -S {hook} agy stop", "Stop", backed, apply))
+        else:
+            done.append(_hook(path, f"{python} -I -S {hook} {host}", label, backed=backed, apply=apply))
+            done.append(_hook(path, f"{python} -I -S {hook} {host} stop", label, "Stop", backed, apply))
     return [x for x in done if x]

@@ -139,7 +139,9 @@ def relay_step(root, which=shutil.which):
 
     def do():
         _check([cargo, "build", "--release", "--manifest-path", str(RELAY_SRC / "Cargo.toml"), "--target-dir", str(d / "target")])
-        shutil.copy2(d / "target/release/mh-relay", out)
+        tmp = out.with_suffix(".tmp")                  # macOS Apple Silicon 原地覆写二进制会触发代码签名 SIGKILL，须原子换新 inode
+        shutil.copy2(d / "target/release/mh-relay", tmp)
+        os.replace(tmp, out)
     return Step("工具 relay", TODO, f"{'源码比二进制新' if out.exists() else '没编'}：cargo build --release，放 {out}", do)
 
 
@@ -293,14 +295,29 @@ def forward_step(server, python=None, path=None):
 
 
 def host_steps():
-    """三家宿主的钩子、MCP 在不在（装法各宿主自己的 install，这里只看）。"""
+    """本机装着的宿主接没接上（装法在 synapse/hosts/setup.py，和 `mh hosts` 同一份）。"""
+    from ..synapse.hosts import setup
     out = []
-    claude = Path.home() / ".claude/settings.json"
-    has = claude.exists() and "mh inject" in claude.read_text()
-    out.append(Step("宿主 Claude Code", OK if has else HUMAN, str(claude) if has else f"{claude} 里没有 mh 的钩子"))
-    codex = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "hooks.json"
-    has = codex.exists() and "mh.synapse.hosts.codex" in codex.read_text()
-    out.append(Step("宿主 Codex", OK if has else HUMAN, str(codex) if has else "python3 -m mh.synapse.hosts.codex.install --apply"))
+    for host in setup.HOSTS:
+        if not setup.present(host, Path.home()):
+            continue
+        todo = setup.plan(host)
+        auto = [s for s in todo if s.do]
+        manual = [s.what for s in todo if not s.do]
+        if not todo:
+            out.append(Step(f"宿主 {host}", OK, "已接上"))
+            continue
+
+        def do(auto=auto):
+            for s in auto:
+                try:
+                    s.do()
+                except Exception as e:        # 一项接不上不挡别的和后面的部署步骤
+                    print(f"没装成：{s.what}：{e}", flush=True)
+        detail = "；".join(manual) if manual else f"缺 {len(auto)} 项（python3 -m mh hosts {host} 看明细）"
+        out.append(Step(f"宿主 {host}", TODO if auto else HUMAN, detail, do if auto else None))
+    if not out:
+        out.append(Step("宿主", HUMAN, "本机没认出 " + "、".join(setup.HOSTS) + "：装好一个再跑，别的照 design/synapse/接入.md 接"))
     return out
 
 

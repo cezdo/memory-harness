@@ -221,10 +221,11 @@ class Install(unittest.TestCase):
                 "Stop": [{"hooks": [{"command": f"/usr/bin/python3 -I -S {old} claude stop"}]}]}}))
             (home / ".claude/commands").mkdir()
             (home / ".claude/commands/mhcore.md").symlink_to("/r/mh/synapse/push/elevate/claude/mhcore.md")
+            from ...synapse.hosts import python as host_python
             install(home, apply=True)
             stop = json.loads((home / ".claude/settings.json").read_text())["hooks"]["Stop"]
             self.assertEqual(len(stop), 1)
-            self.assertEqual(stop[0]["hooks"][0]["command"], f"/usr/bin/python3 -I -S {HERE / 'hook.py'} claude stop")
+            self.assertEqual(stop[0]["hooks"][0]["command"], f"{host_python()} -I -S {HERE / 'hook.py'} claude stop")
             self.assertEqual(os.readlink(home / ".claude/commands/mhcore.md"), str(HERE.parents[1] / "skills/mhcore/claude/mhcore.md"))
             self.assertEqual(install(home, apply=True), [])
 

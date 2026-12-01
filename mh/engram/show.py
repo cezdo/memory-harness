@@ -473,8 +473,9 @@ def _correct_html(conn, mine):
             old = conn.execute("SELECT text, segments FROM event WHERE id=?", (eid,)).fetchone()
             c = check.get(str(eid), {"verdict": "没写结论", "why": ""})
             by = [x for x in news if eid in [r["to"] for r in json.loads(x["relations"])]]
+            style = ' style="text-decoration:line-through"' if by or c["verdict"] == "不成立" else ""
             out.append(f'<div class="item"><span class="h E">E{eid}</span><div class="body">'
-                       f'<span{" style=\"text-decoration:line-through\"" if by or c["verdict"] == "不成立" else ""}>{e(old["text"])}</span>'
+                       f'<span{style}>{e(old["text"])}</span>'
                        f'<span class="sub">出处 {e("、".join(json.loads(old["segments"])))}</span>'
                        f'<span class="rel"><b>{e(c["verdict"])}</b> {e(c["why"])}</span>'
                        + "".join(f'<span><span class="h E">→ E{x["id"]}</span> {e(x["text"])}</span>' for x in by)

@@ -14,8 +14,8 @@ import difflib
 import fcntl
 import hashlib
 import json
-import os
 import re
+import shlex
 import shutil
 import time
 from contextlib import contextmanager
@@ -352,42 +352,30 @@ AGY_EVENTS = {"PreInvocation": ("prompt", None),
 
 SKILL = HERE.parents[1] / "skills/mhcore"      # 命令和 skill 的源文件（2026-11-13 归 mh/skills/）
 OLD = ("mh/synapse/push/elevate/",)             # 搬家前的位置：宿主里指向它的链接、钩子就地换成新的，不并存（11-13）
+SCRIPTS = ("mh/engram/elevate/hook.py", "mh/synapse/push/elevate/hook.py")
 
 
 def _link(src, dst, apply):
-    if dst.is_symlink() and dst.resolve() == src.resolve():
-        return None
-    if dst.is_symlink() and any(o in str(Path(os.readlink(dst))) for o in OLD):    # 指向搬家前的位置：换掉
-        if apply:
-            dst.unlink()
-            dst.symlink_to(src)
-        return f"{dst} → {src}（原来指向旧位置）"
-    if dst.exists() or dst.is_symlink():
-        raise FileExistsError(f"{dst} 已存在且不是指向 {src} 的链接，先看清再处理")
-    if apply:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.symlink_to(src)
-    return f"{dst} → {src}"
+    from ...synapse.hosts import link
+    return link(src, dst, apply, moved=[o + "/".join(src.parts[-2:]) for o in OLD])      # 搬家前：<模块>/claude|codex/<名字>
 
 
 def _hooks(path, host, python, apply):
-    """把四个事件的钩子加进宿主配置（已经有就不动）；改之前留一份备份。"""
+    """把四个事件的钩子加进宿主配置（已经有就不动，别处的写法换掉）；改之前留一份备份。"""
+    from ...synapse.hosts import has_hook, repoint, write
     data = json.loads(path.read_text()) if path.exists() else {}
     hooks = data.setdefault("hooks", {})
-    script = HERE / "hook.py"
+    script = shlex.quote(str(HERE / "hook.py"))      # 检出路径可能带空格
     added = []
     for name, (event, matchers) in EVENTS.items():
         groups = hooks.setdefault(name, [])
-        for g in groups:                       # 搬家前的路径：就地换成新的
-            for h in g.get("hooks", []):
-                cmd = h.get("command", "")
-                for o in OLD:
-                    if f"{o}hook.py {host} {event}" in cmd:
-                        h["command"] = re.sub(r"\S*" + re.escape(o) + r"hook\.py", str(script), cmd)
-                        added.append(f"{name}（换路径）")
-        if any(f"{script} {host} {event}" in h.get("command", "") for g in groups for h in g.get("hooks", [])):
+        command = f"{shlex.quote(python)} -I -S {script} {host} {event}"
+        if repoint([g.get("hooks", []) for g in groups], SCRIPTS, command):      # 别处的写法就地换
+            added.append(f"{name}（换路径）")
+        groups[:] = [g for g in groups if g.get("hooks") != []]
+        if has_hook([g.get("hooks", []) for g in groups], SCRIPTS, command):
             continue
-        g = {"hooks": [{"type": "command", "command": f"{python} -I -S {script} {host} {event}", "timeout": 5}]}
+        g = {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
         if matchers and matchers.get(host):
             g["matcher"] = matchers[host]
         groups.append(g)
@@ -397,28 +385,33 @@ def _hooks(path, host, python, apply):
     if apply:
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.bak-mhcore-{datetime.now():%Y%m%d-%H%M%S}"))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return f"{path}：加 {'、'.join(added)}"
 
 
 def _agy_hooks(path, python, apply):
     """把四个事件的钩子加进 agy 的 ~/.gemini/config/hooks.json（memory-harness 组）。"""
+    from ...synapse.hosts import has_hook, repoint, write
     data = json.loads(path.read_text()) if path.exists() else {}
     group = data.setdefault("memory-harness", {})
-    script = HERE / "hook.py"
+    script = shlex.quote(str(HERE / "hook.py"))
     added = []
     for name, (event, matcher) in AGY_EVENTS.items():
         entries = group.setdefault(name, [])
-        cmd = f"{python} -I -S {script} agy {event}"
+        cmd = f"{shlex.quote(python)} -I -S {script} agy {event}"
+        lists = [entries] if matcher is None else [g.get("hooks", []) for g in entries]
+        if repoint(lists, SCRIPTS, cmd):
+            added.append(f"{name}（换路径）")
+        if matcher is not None:
+            entries[:] = [g for g in entries if g.get("hooks") != []]
         handler = {"type": "command", "command": cmd, "timeout": 5}
         if matcher is None:
-            if any(cmd == h.get("command", "") for h in entries):
+            if has_hook([entries], SCRIPTS, cmd):
                 continue
             entries.append(handler)
             added.append(name)
         else:
-            existing = [g for g in entries if any(cmd == h.get("command", "") for h in g.get("hooks", []))]
+            existing = [g for g in entries if has_hook([g.get("hooks", [])], SCRIPTS, cmd)]
             if existing:
                 if any(g.get("matcher") != matcher for g in existing):
                     for g in existing:
@@ -432,18 +425,21 @@ def _agy_hooks(path, python, apply):
     if apply:
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.bak-mhcore-{datetime.now():%Y%m%d-%H%M%S}"))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     return f"{path}：加 {'、'.join(added)}"
 
 
-def install(home=Path.home(), python="/usr/bin/python3", apply=False):
+def install(home=Path.home(), python=None, apply=False, hosts=("claude", "codex", "agy")):
     """装 Claude Code 命令、codex / agy skill（符号链接到仓库）和各宿主的四个钩子；apply=False 只列要做什么。
     codex 的新钩子要用户在 codex 的 /hooks 里信任一次。dsh 还没接。"""
-    done = [_link(SKILL / "claude/mhcore.md", home / ".claude/commands/mhcore.md", apply),
-            _link(SKILL / "codex/mhcore", home / ".codex/skills/mhcore", apply),
-            _link(SKILL / "codex/mhcore", home / ".gemini/config/skills/mhcore", apply),
-            _hooks(home / ".claude/settings.json", "claude", python, apply),
-            _hooks(home / ".codex/hooks.json", "codex", python, apply),
-            _agy_hooks(home / ".gemini/config/hooks.json", python, apply)]
+    if python is None:
+        from ...synapse.hosts import python as host_python
+        python = host_python()
+    each = {"claude": lambda: [_link(SKILL / "claude/mhcore.md", home / ".claude/commands/mhcore.md", apply),
+                               _hooks(home / ".claude/settings.json", "claude", python, apply)],
+            "codex": lambda: [_link(SKILL / "codex/mhcore", home / ".codex/skills/mhcore", apply),
+                              _hooks(home / ".codex/hooks.json", "codex", python, apply)],
+            "agy": lambda: [_link(SKILL / "codex/mhcore", home / ".gemini/config/skills/mhcore", apply),
+                            _agy_hooks(home / ".gemini/config/hooks.json", python, apply)]}
+    done = [x for host in each if host in hosts for x in each[host]()]
     return [x for x in done if x]

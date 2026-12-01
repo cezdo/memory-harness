@@ -11,7 +11,6 @@
 `install()` 把它们链接到两个宿主（`~/.claude/commands/`、`~/.codex/skills/`），旧位置的链接就地换掉。
 """
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -80,27 +79,18 @@ def handle(d, host, stdout, stderr, log=None):
 
 
 def _link(src, dst, apply):
-    if dst.is_symlink() and dst.resolve() == src.resolve():
-        return None
-    if dst.is_symlink() and any(o in str(Path(os.readlink(dst))) for o in OLD):    # 指向搬家前的位置：换掉
-        if apply:
-            dst.unlink()
-            dst.symlink_to(src)
-        return f"{dst} → {src}（原来指向旧位置）"
-    if dst.exists() or dst.is_symlink():
-        raise FileExistsError(f"{dst} 已存在且不是指向 {src} 的链接，先看清再处理")
-    if apply:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.symlink_to(src)
-    return f"{dst} → {src}"
+    from ...hosts import link
+    return link(src, dst, apply, moved=[o + "/".join(src.parts[-2:]) for o in OLD])      # 搬家前：<模块>/claude|codex/<名字>
 
 
-def install(home=Path.home(), apply=False):
+def install(home=Path.home(), apply=False, hosts=("claude", "codex", "agy")):
     """装联想开关的 Claude Code 命令、codex / agy skill（符号链接到 `mh/skills/`，改仓库即生效）。apply=False 只列要做什么；
     宿主里指向搬家前位置的链接就地换掉。钩子（`push/associate.py`）由宿主接入单独装，不在这里做。返回做了什么。"""
     done = []
     for name in NAMES:
-        done.append(_link(SKILL / name / "claude" / f"{name}.md", home / ".claude/commands" / f"{name}.md", apply))
-        done.append(_link(SKILL / name / "codex" / name, home / ".codex/skills" / name, apply))
-        done.append(_link(SKILL / name / "codex" / name, home / ".gemini/config/skills" / name, apply))
+        if "claude" in hosts:
+            done.append(_link(SKILL / name / "claude" / f"{name}.md", home / ".claude/commands" / f"{name}.md", apply))
+        for host, folder in (("codex", ".codex/skills"), ("agy", ".gemini/config/skills")):
+            if host in hosts:
+                done.append(_link(SKILL / name / "codex" / name, home / folder / name, apply))
     return [x for x in done if x]

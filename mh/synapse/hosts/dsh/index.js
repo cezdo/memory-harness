@@ -31,9 +31,13 @@ function repoRoot(start) {
   }
 }
 
+// 解释器按平台取（和 Python 侧 hosts.python() 一样）：macOS 系统的 /usr/bin/python3 太旧，用 Homebrew 的 3.12。
+const BREW_PYTHONS = ["/opt/homebrew/opt/python@3.12/bin/python3.12", "/usr/local/opt/python@3.12/bin/python3.12"];
+const PYTHON = (process.platform === "darwin" && BREW_PYTHONS.find((p) => existsSync(p))) || "/usr/bin/python3";
+
 const DEFAULTS = {
   repo: repoRoot(fileURLToPath(new URL(".", import.meta.url))).replace(/\/$/, ""),   // 本包所在的仓库（link: 指到哪个检出就用哪个）
-  python: "/usr/bin/python3",
+  python: PYTHON,
   injectTimeoutMs: 30000,
   associateTimeoutMs: 30000,
   toolTimeoutMs: 60000,

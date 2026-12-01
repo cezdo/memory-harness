@@ -87,21 +87,30 @@ They plug into hosts as MCP tools and also work from the command line: `mh evoke
 
 ## Status
 
-Under active development; mainly for Linux, Chinese-language conversations and local use.
+Under active development; runs on Linux and macOS, mainly for Chinese-language conversations and local use.
 
 - **Working**: collection, observation, session records and topic lines, notebook delivery, MCP recall, traces and feedback, integrity checks.
 - **In progress**: automatic cognition from session records and topic lines, Atlas map rebuilding and unified scheduling. Per-turn association is delivered according to the yorimichi width (0–3) the assistant records, and users can turn it off per session.
 
-The bundled Claude Code, Codex, dsh and AGY adapters are ready-to-use examples. To support another harness, write your own adapter following them.
+The bundled Claude Code, Codex, dsh and AGY adapters work out of the box. To support another harness, have your assistant write an adapter following the [integration manual](design/synapse/接入.md) (Chinese) and these adapters.
 
 ## Getting started
 
+You need Linux or macOS, Python 3.11 or later (Homebrew `python@3.12` on macOS) and a logged-in [Codex CLI](https://github.com/openai/codex), which observation and formation use by default. Connecting dsh also needs the `zstd` command. No package installation is needed: clone and run; host hooks point at this checkout.
+
 ```sh
-python3 -m pip install --no-cache-dir --no-build-isolation .
-mh --help
+git clone <repository-url> ~/memory-harness
+cd ~/memory-harness
+python3 -m mh check --brief              # create an empty database and check it
+python3 -m mh hosts                      # show what Claude Code, Codex, dsh and AGY are missing
+python3 -m mh hosts --apply              # connect them (configs are backed up), then restart the hosts
+python3 -m mh rhythm --register --apply  # install the observe, form and tidy loops
+systemctl --user start memory-harness-observe memory-harness-form memory-harness-tidy   # Linux only; macOS starts them on install
 ```
 
-Requires Python 3.11 or later. Instance configuration, model calls, host integration and optional tools are covered in [Install, configure and integrate](design/global/usage.en.md).
+A conversation is observed and formed after it pauses (no new messages for two hours in Codex, three in dsh, one elsewhere); recall works from then on. Rough reading defaults to Luna and precise reading to Terra. Luna is adequate for rough reading; Terra and Sol read better — see the usage guide to switch. Instance configuration, models and optional tools are covered in [Install, configure and integrate](design/global/usage.en.md). For any other harness, have your assistant follow the [integration manual](design/synapse/接入.md) (Chinese).
+
+If you only want the `mh` command, install into a virtual environment: `python3 -m venv .venv && .venv/bin/pip install .`.
 
 For the internal structure, source tracing and correction mechanisms, see the [design documents](design/INDEX.md) (Chinese). They distinguish the current implementation from planned work.
 

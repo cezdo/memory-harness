@@ -4,11 +4,11 @@
 
 ## Install and check
 
-Python 3.11 or later is required. Core storage, reading and tests use the Python standard library; installation uses setuptools. Host adapters, model calls and Chinese parsing require additional configuration.
+You need Linux or macOS and Python 3.11 or later (Homebrew `python@3.12` on macOS; the system one is too old); connecting dsh also needs the `zstd` command. Core storage, reading and tests use only the standard library. Clone the repository and run it in place, without installing a package: host hooks and resident services point at this checkout, so rerun `mh hosts` and `mh rhythm --register` if you move it.
 
 ```sh
-python3 -m pip install --no-cache-dir --no-build-isolation .
-mh --help
+git clone <repository-url> ~/memory-harness
+cd ~/memory-harness
 ```
 
 Start with a separate temporary instance. These commands create an empty database and check its integrity:
@@ -16,10 +16,17 @@ Start with a separate temporary instance. These commands create an empty databas
 ```sh
 demo_dir=$(mktemp -d)
 MH_HOME="$demo_dir/data" MH_INSTANCE="$demo_dir/instance.toml" \
-  mh check --engram-db "$demo_dir/data/engram.db" --brief
+  python3 -m mh check --engram-db "$demo_dir/data/engram.db" --brief
 ```
 
-From a source checkout, use `python3 -m mh` in place of `mh`. This check verifies storage; model calls and host integration require the configuration below.
+In this guide `mh` means `python3 -m mh` inside the checkout. If you only want the command, install into a virtual environment (`python3 -m venv .venv && .venv/bin/pip install .`; pip downloads the build tool). Passing this check verifies storage.
+
+## From nothing to recall
+
+1. **Connect hosts**: `mh hosts` shows what is missing and `mh hosts --apply` installs it; restart the hosts, and trust new Codex hooks in `/hooks`. Claude Code, Codex, dsh and AGY are supported; the [integration manual](../synapse/接入.md) (Chinese) lists what gets written, and how to connect other harnesses.
+2. **Models**: log in to the Codex CLI. By default preview and formation use Sol, rough reading Luna and precise reading Terra. Luna is adequate for rough reading; Terra and Sol read better: set `rough_model = "terra-codex-rough"` and `deep_model = "sol-codex-deep"` under `[observe]` in the instance configuration. Observation and formation send conversation content to the chosen model provider.
+3. **Resident loops**: preview with `mh rhythm --register`, add `--apply` to install. On Linux also run `systemctl --user start memory-harness-observe memory-harness-form memory-harness-tidy`; macOS starts them on install. The service PATH is built from the host commands found at registration time, so register again after installing a new one.
+4. **Check**: a conversation is observed and formed after it pauses (no new messages for two hours in Codex, three in dsh, one elsewhere). `mh observe` and `mh form` run one batch with logs; then try `mh evoke <word>` or ask your assistant to recall.
 
 ## Instance configuration
 
@@ -52,22 +59,16 @@ Writing prompts and memory delivery share the expression rules in `mh.express`. 
 | `MH_LTP_PYTHON`, `MH_LTP_MODEL` | Python with LTP installed, and a local model directory |
 | `MH_LEXICON` | Optional lexicons under `rime-ice/cn_dicts/` and `thuocl/data/` |
 | `MH_TYPESAFE_PYTHON` | Python with the TypeSafe SDK for citation backfill |
-| `MH_COUNT` | Path to the `mh-count` word-count tool allowed during precise reading |
 
-Optional tools default to paths under `/usr/local/mh-tools/`: `ltp/venv/bin/python`, `ltp/model`, `lexicon/`, `typesafe/venv/bin/python` and `mh-count/mh-count`. Install tools, model weights and lexicons separately; they are excluded from the distribution. LTP and TypeSafe helper Python processes execute scripts bundled with the package.
+Optional tools default to paths under `/usr/local/mh-tools/` (`~/local/mh-tools/` on macOS; override with `[tools].root`): `ltp/venv/bin/python`, `ltp/model`, `lexicon/` and `typesafe/venv/bin/python`. Install tools, model weights and lexicons separately; they are excluded from the distribution. LTP and TypeSafe helper Python processes execute scripts bundled with the package.
 
 ## Core and session-start context
 
 `[resources].core` selects the core file. Without an explicit setting, it reads `core.md` next to the instance configuration, with fallback support for the old `standing` setting and `standing.md`. Session-start context contains the core, tool instructions, workspace status and environment, in that order. Environment fields include time, host, model and startup mode; unavailable host fields are omitted. The tidy loop updates workspace status with recently paused sessions; a resumed session excludes itself.
 
-Install the core-editing command and hooks separately. Preview first, then apply if wanted:
+`mh hosts` installs the core-editing command and hooks together with the rest of each host integration.
 
-```sh
-python3 -m mh.engram.elevate
-python3 -m mh.engram.elevate --apply
-```
-
-The installer adds a command or skill and hooks for Claude Code and Codex. Trust new Codex hooks in `/hooks`. Enter `/mhcore <request>` in Claude Code or `$mhcore <request>` in Codex to allow core edits for that turn. The window closes at turn end, on the next input, or after 30 minutes. Changes are logged in `$MH_HOME/kernel-log.jsonl`. Granting and blocking have been tested in Claude Code; Codex host enforcement still needs live verification, and dsh support is pending. Hooks check edit-tool target paths; shell writes are recorded by later comparison. Hook errors allow the operation and write an error log.
+It adds a command or skill and hooks for Claude Code, Codex and AGY. Trust new Codex hooks in `/hooks`. Enter `/mhcore <request>` in Claude Code or `$mhcore <request>` in Codex to allow core edits for that turn. The window closes at turn end, on the next input, or after 30 minutes. Changes are logged in `$MH_HOME/kernel-log.jsonl`. Granting and blocking have been tested in Claude Code; Codex host enforcement still needs live verification, and dsh support is pending. Hooks check edit-tool target paths; shell writes are recorded by later comparison. Hook errors allow the operation and write an error log.
 
 ## Use and integration
 
@@ -83,19 +84,9 @@ mh relive L3:T5 --said
 
 `mh boot` previews session-start context for the current workspace; `mh standing` remains an alias. Topic lines can contain child lines; reading shows child-line counts, total topics and the latest date. Emptied lines are excluded from search and maps, while old handles still open and show replacement lines. MCP calls with unknown argument names or missing required arguments return specific errors and the supported arguments.
 
-Configure an MCP host with this standard-input/output server command:
+`mh hosts` configures the MCP server and hooks for the built-in hosts. For anything else the server command is `python3 -m mh.synapse.pull.mcp` over standard input and output, and the session-start and per-turn entry points are `python3 -m mh inject` and `python3 -m mh.synapse.push.associate`; their input and output are described in the [integration manual](../synapse/接入.md) (Chinese). For Antigravity over ACP see the [AGY adapter](../synapse/设计.md#antigravity-cliagy).
 
-```sh
-python3 -m mh.synapse.pull.mcp
-```
-
-Supply the correct Python, source path and instance environment. Inspect `python3 -m mh.synapse.hosts.codex.install --help` before running the Codex hook installer, which modifies host configuration.
-
-Claude Code's session-start entry point is `python3 -m mh inject`; the per-turn entry point is `python3 -m mh.synapse.push.associate`. The dsh plugin and observation switches are bundled under `mh/synapse/hosts/dsh/` and `mh/engram/observe/switch/` and require explicit host configuration. For Antigravity CLI and ACP, see the [AGY adapter](../synapse/设计.md#antigravity-cliagy).
-
-Observation and formation call external CLIs or an observation-only dsh instance. Preview uses authenticated Codex or Claude CLI; formation and rough reading use Codex; precise reading uses a dsh instance with a configured model provider, kept only for observation (not a shared test environment for host upgrades). Set its root through `[tools].dsh_test`. Credentials come from the relevant host configuration. Model selection and isolation are implemented in `mh/engram/invoke/` and the individual process modules.
-
-After configuring model calls, run `mh observe`, `mh form`, or separate loops using `mh rhythm`, `mh rhythm --form` and `mh rhythm --tidy`. Resident services are generated by `mh rhythm --register` (systemd user services on Linux, LaunchAgents on macOS); by default only the observation, formation and tidy loops are generated — the dashboard, listener and reply services are named explicitly. Review the diff first and add `--apply` to install. Nothing is installed automatically. `mh listen` and `mh reply` connect to a OneBot 11 QQ client for group-chat recording and replies; see the [reply design](../reply/设计.md) (Chinese). Citation backfill (`mh backfill`) additionally requires the TypeSafe SDK and `TYPESAFE_API_KEY` in `~/.config/memory-harness/typesafe.env`; `TYPESAFE_MODEL` is optional.
+After models are set up you can run `mh observe` and `mh form` by hand, or the loops `mh rhythm`, `mh rhythm --form` and `mh rhythm --tidy`. Resident services are generated by `mh rhythm --register` (systemd user services on Linux, LaunchAgents on macOS); by default only the observation, formation and tidy loops are generated — the dashboard, listener and reply services are named explicitly. Nothing is installed automatically. `mh listen` and `mh reply` connect to a OneBot 11 QQ client for group-chat recording and replies; see the [reply design](../reply/设计.md) (Chinese). Citation backfill (`mh backfill`) additionally requires the TypeSafe SDK and `TYPESAFE_API_KEY` in `~/.config/memory-harness/typesafe.env`; `TYPESAFE_MODEL` is optional.
 
 ## Module documentation
 

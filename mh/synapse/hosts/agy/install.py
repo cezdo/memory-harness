@@ -4,14 +4,15 @@ import argparse
 import json
 from datetime import datetime
 from pathlib import Path
-import re
 import shlex
 import shutil
-from .. import mcp_command, python
+from .. import link, mcp_command, ours_server, parse, python, write
 
 ROOT = Path(__file__).resolve().parents[4]
-PREFIX = f"env PYTHONPATH={shlex.quote(str(ROOT))} {python()} -m mh.synapse.hosts.agy "
-OURS = re.compile(r"-m mh\.synapse\.hosts\.agy ")
+PREFIX = f"env PYTHONPATH={shlex.quote(str(ROOT))} {shlex.quote(python())} -m mh.synapse.hosts.agy "
+def ours(command):
+    p = parse(command)
+    return bool(p) and len(p.args) == 2 and p.args[0] == "mh.synapse.hosts.agy"
 GROUP = "memory-harness"
 SKILLS = ("mh-zhengming", "mh-describe")
 # CLI 里 mh 的工具叫 mcp_mh_<工具>，懒加载时是 call_mcp_tool；ACP 交给钩子的是裸工具名（server_name 另给，钩子看不到；2026-11-20）
@@ -44,16 +45,7 @@ def mcp_server():
     }
 
 
-def _link_skill(src, dst):
-    if dst.is_symlink() and dst.resolve() == src.resolve():
-        return
-    if dst.exists() or dst.is_symlink():
-        raise FileExistsError(f"{dst} 已存在且不是指向 {src} 的链接，先看清再处理")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.symlink_to(src)
-
-
-def install(home=Path.home() / ".gemini/config"):
+def install(home=Path.home() / ".gemini/config", skills=True):
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
     hooks_path = home / "hooks.json"
@@ -69,21 +61,25 @@ def install(home=Path.home() / ".gemini/config"):
         if event in ("PreToolUse", "PostToolUse"):
             keep = []
             for g in group.get(event, []):
-                hs = [h for h in g.get("hooks", []) if not OURS.search(h.get("command", ""))]
+                hs = [h for h in g.get("hooks", []) if not ours(h.get("command", ""))]
                 if hs:
                     keep.append(dict(g, hooks=hs))
             group[event] = keep + entries
         else:
-            keep = [h for h in group.get(event, []) if not OURS.search(h.get("command", ""))]
+            keep = [h for h in group.get(event, []) if not ours(h.get("command", ""))]
             group[event] = keep + entries
-    hooks_path.write_text(json.dumps(current, ensure_ascii=False, indent=2) + "\n")
+    write(hooks_path, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
 
     mcp = json.loads(mcp_path.read_text().strip() or "{}") if mcp_path.exists() else {}
-    mcp.setdefault("mcpServers", {})["mh"] = mcp_server()
-    mcp_path.write_text(json.dumps(mcp, ensure_ascii=False, indent=2) + "\n")
+    servers, new = mcp.setdefault("mcpServers", {}), mcp_server()
+    old = servers.get("mh", {})
+    if ours_server(old):      # 叫 mh 的是用户自己的 MCP 就不动
+        # 用户在 mh 项里加的东西（停用开关、别的环境变量）保留
+        servers["mh"] = {**old, **new, "env": {**old.get("env", {}), **new["env"]}}
+        write(mcp_path, json.dumps(mcp, ensure_ascii=False, indent=2) + "\n")
 
-    for name in SKILLS:
-        _link_skill(ROOT / "mh/skills" / name, home / "skills" / name)
+    for name in SKILLS if skills else ():
+        link(ROOT / "mh/skills" / name, home / "skills" / name, True)
     print(f"已安装到 {home}。")
 
 

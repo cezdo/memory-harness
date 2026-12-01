@@ -56,6 +56,9 @@ def _grouped(argv):
 
 
 def main():
+    if __name__ != "__main__" and sys.argv[1:2] == ["inject"]:   # 装出来的 `mh inject` 不经过模块开头那一下
+        from .synapse.hosts import forward
+        forward.maybe([sys.executable, "-m", "mh", *sys.argv[1:]])
     ap = Parser(prog="mh", description="engram、synapse 可省略：mh check 即 mh engram check，mh evoke 即 mh synapse evoke")
     top = ap.add_subparsers(dest="cmd", required=True)
     eg = top.add_parser("engram", help="写：check 检查不变量与覆盖；"
@@ -160,6 +163,10 @@ def main():
         from .deploy.__main__ import main as deploy_main
         deploy_main(sys.argv[2:])
         return
+    top.add_parser("hosts", help="接宿主：hosts [claude|codex|dsh|agy…] [--apply]，钩子、MCP、开关、内核态、skill 一次装全；不带 --apply 只看")
+    if sys.argv[1:2] == ["hosts"]:
+        from .synapse.hosts import setup
+        sys.exit(setup.main(sys.argv[2:]))
     if sys.argv[1:2] == ["unplug"]:                           # 后面的参数原样交给宿主，不经 argparse
         from .synapse.hosts import unplug
         unplug.main(sys.argv[2:])
@@ -397,4 +404,6 @@ def main():
             if args.once and got:
                 print(f"新轮次 {got[0]}，处理 {got[1]}，环境错误 {got[2]}")
 
-main()
+
+if __name__ == "__main__":     # 装出来的 `mh` 先 import 本模块再调 main()：不加这句每条命令跑两遍
+    main()

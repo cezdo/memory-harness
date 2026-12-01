@@ -1,6 +1,8 @@
 """精读、粗读：预览定下要读的几轮，交给模型读，拆成 event（design/engram/observe/设计.md“内部做法”）。
 
 这里放精读、粗读这一步的 Operator 定义（哪个模型、经哪个宿主、叠哪些补丁、怎样隔离）和给模型的输入；调用本身在 mh/engram/invoke/。
+2026-12-01 起：两步都经 codex exec，调用方式相同（low、不给工具），区别在提示词。缺省粗读 luna-codex-rough、精读 terra-codex-deep
+（Luna、Terra 够用；Terra、Sol 读得更好），实例配置 [observe].rough_model、deep_model 换。下面是之前的经过。
 2026-10-17 起（tmp/observe-e4/）：
 - 精读 deepseek-oc-web-deep：常驻 dsh web（端口 3085），minimal 预设原样带 bash，只放行字数命令（白名单外判失败），high；
   2026-10-31 从 deepseek-ark-web-deep 改名：ark 订阅用完，provider 换成 OpenCode Go（模型仍是 DeepSeek V4.1 Flash）。到 2026-11-25。
@@ -49,6 +51,9 @@ MODELS = {
         patches=(MINIMAL_PATCH, WEB_PATCH, ROUGH_PATCH))),
     "luna-codex-rough": lambda: Codex("gpt-6-luna", "low", isolation="codex-home-v1-low", no_tools=True),       # 到 2026-11-02
     "terra-codex-rough": lambda: Codex("gpt-6.1-terra", "low", isolation="codex-home-v1-low", no_tools=True),
+    # 精读和粗读同一种调用，区别在提示词（2026-12-01）
+    "terra-codex-deep": lambda: Codex("gpt-6.1-terra", "low", isolation="codex-home-v1-low", no_tools=True),
+    "sol-codex-deep": lambda: Codex("gpt-6.2-sol", "low", isolation="codex-home-v1-low", no_tools=True),
 }
 # 粗读的写窗口（2026-10-19，tmp/window/：Luna 4000 字在细和不丢之间，8000 起丢掉判断；数字没验证过，按使用调）
 ROUGH_CAP = 4000             # 一次粗读大约读这么多字的回复：超过 ROUGH_MAX 的组按它估段数、平均切（一轮超过的自己一段）
@@ -67,8 +72,10 @@ WITH_COUNT = {"deepseek-oc-web-deep"}
 
 
 def tools(step, model):
-    """{tools} 那一行：这一步用的模型带字数命令就给那一句，否则按步骤的默认。"""
-    return COUNT_LINE if model in WITH_COUNT else TOOLS[step]
+    """{tools} 那一行跟着模型走：带字数命令的给那一句；经 codex 的（用了工具就作废）两步都说不要用；直接调 API 的精读留空。"""
+    if model in WITH_COUNT:
+        return COUNT_LINE
+    return TOOLS["rough"] if "-codex-" in model else TOOLS[step]
 
 
 def reply_chars(row):

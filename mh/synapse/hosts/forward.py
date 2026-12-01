@@ -112,10 +112,10 @@ def command(cfg, argv, env=os.environ, repo=REPO):
     return ["ssh", *SSH_OPTS, cfg["ssh"], remote]
 
 
-def maybe():
-    """有转发配置就把这次调用整个换成 ssh（不返回）；没有就什么都不做。"""
+def maybe(argv=None):
+    """有转发配置就把这次调用整个换成 ssh（不返回）；没有就什么都不做。argv：要转的命令行，缺省是本进程的。"""
     cfg = config()
     if not cfg or not cfg.get("ssh"):
         return
     sys.stdout.flush()
-    os.execvp("ssh", command(cfg, getattr(sys, "orig_argv", [sys.executable, *sys.argv])))
+    os.execvp("ssh", command(cfg, argv or getattr(sys, "orig_argv", [sys.executable, *sys.argv])))

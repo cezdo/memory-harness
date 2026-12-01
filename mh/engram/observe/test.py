@@ -772,6 +772,7 @@ class ObserveTest(unittest.TestCase):
         deep = acts[1]
         self.assertNotIn(deep_rough_read.COUNT_LINE.strip(), deep["input"])  # 字数命令那句跟着模型走：直接调 API 的没有（11-28 起）
         self.assertEqual(deep_rough_read.tools("deep", "deepseek-api-deep"), "\n")
+        self.assertEqual(deep_rough_read.tools("deep", "terra-codex-deep"), deep_rough_read.TOOLS["rough"])   # codex 两步都说不要用工具
         self.assertEqual(deep_rough_read.tools("deep", "deepseek-oc-web-deep"), deep_rough_read.COUNT_LINE)   # dsh web 有
         rough = acts[2]
         self.assertIn("这几轮写 1–3 条", rough["input"])                      # 条数范围由程序填：用户 1 条 + 我 1 段（2026-10-19）

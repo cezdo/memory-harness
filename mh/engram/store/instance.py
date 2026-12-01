@@ -86,6 +86,8 @@ PAUSE_SOURCES = frozenset(_D.get("engram", {}).get("pause_sources", ()))   # 暂
 
 VIEWS = dict(_D.get("engram", {}).get("views", {}))   # 来源 → 视角：导入的对话带着视角读，observe 先按视角筛 E（observe/select），form 的 pack 加视角要求（2026-11-11）
 
+READ_MODELS = {step: _D["observe"][f"{step}_model"] for step in ("rough", "deep")      # 换精读、粗读用的模型定义（observe.MODELS 的名字）
+               if _D.get("observe", {}).get(f"{step}_model")}
 CHATGPT_EXPORTS = tuple(_D.get("observe", {}).get("chatgpt_exports", ()))  # 显式导出文件与工作目录；不扫描 archive
 
 # 第三方工具的根（AGENTS“工具位置”）：Linux /usr/local/mh-tools，macOS ~/local/mh-tools（2026-10-31）；[tools].root 可改。

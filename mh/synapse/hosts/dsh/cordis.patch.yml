@@ -6,7 +6,7 @@
     - id: mh-synapse
       name: 'mh-synapse'
       config:
-        python: /usr/bin/python3
+        # python: /usr/bin/python3  # 不写按平台取（index.js）：Linux 系统的，macOS Homebrew 的 3.12
         injectTimeoutMs: 30000      # 手记推送（mh inject）；Claude 那边 SessionStart 没设，按宿主默认
         associateTimeoutMs: 30000   # 联想（同 Claude 的 UserPromptSubmit timeout: 30）；超时这一轮不加
         toolTimeoutMs: 60000        # 拉取工具每次调用（同 dsh-mcp-client 默认）

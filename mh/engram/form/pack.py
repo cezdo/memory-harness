@@ -111,9 +111,11 @@ def check(items, events, groups=None):
         dropped = [e for e in events if e["id"] not in cited]
         user = [e for e in dropped if e.get("speaker") == USER_NAME]
         if user:
-            out.append((0, f"{USER_NAME}说的 {'、'.join(f'E{e["id"]}' for e in user[:20])} 没有落在任何陈述上：{USER_NAME}的输入总要保留"))
+            ids = "、".join(f'E{e["id"]}' for e in user[:20])
+            out.append((0, f"{USER_NAME}说的 {ids} 没有落在任何陈述上：{USER_NAME}的输入总要保留"))
         if len(dropped) > DROP_SHARE * len(events):
-            out.append((0, f"有 {len(dropped)} 条事件没有落在任何陈述上（{'、'.join(f'E{e["id"]}' for e in dropped[:80])}"
+            ids = "、".join(f'E{e["id"]}' for e in dropped[:80])
+            out.append((0, f"有 {len(dropped)} 条事件没有落在任何陈述上（{ids}"
                            f"{'……' if len(dropped) > 80 else ''}）：除了寒暄、重复的进度、纯粹的执行过程，都挂到所属的陈述上，装不下就多写陈述"))
     return out
 

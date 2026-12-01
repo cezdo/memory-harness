@@ -12,8 +12,8 @@
   留在那一轮上作历史锚点，不再交出去；form 只读新做法的 E。
 - 一批怎么排（2026-10-19）：以会话为单位，一段会话的窗口在一批里接着预览完，form 不会看到半段；新会话和再观察资源平等，
   先到先得：新会话在它可以预览的那一刻到，再观察的会话在点名范围的那一刻到（同一刻到的从新往旧）。
-- 观察：预览分出的每一组一次调用，给这几轮的全文和预览写的计划。精读 = DeepSeek 官方 API，high，不带工具（11-28 起；
-  11-25 试过，11-26 到 11-28 回到 dsh web 带 bash、只放行字数命令，OpenCode Go 额度用完再迁回）；粗读 = 去掉全部工具，low。模型有 wait() 的（DeepSeek 官方价的高峰）
+- 观察：预览分出的每一组一次调用，给这几轮的全文和预览写的计划。精读、粗读都经 codex exec（low，不给工具），
+  区别在提示词（12-01 起；模型缺省和换法见 deep_rough_read.py）。模型有 wait() 的（DeepSeek 官方价的高峰）
   在高峰里不调用：这几组留着，当作还没到时间，不记 act、不算失败。路径、文件名、链接打码后给观察者，输出后换回（guard.py）。不读的不调用。
 - 不观察：用户用 /no-observe 关掉的会话（最后一次开关说了算），以及开关那一轮本身（switch/）。另有工作区级的默认：
   实例配置 [connect].unwatched 里的工作区（2026-11-07），那里的会话不预览、不读，原文照收，已经产出的 E 不动；
@@ -46,8 +46,9 @@ from .label import USER_NAME
 PROMPTS = Path(__file__).parent / "prompts"
 # 当前的做法：步骤 → (模型定义, 提示词)，只在这里定义。提示词版本从 0.1 起：大改动加前面的数，小改动加后面的数（2026-10-17）
 CURRENT = {"preview": ("sol62", "preview-v0.6"),   # 2026-11-27 Sol 换 6.2（直接换）；2026-10-20 起 6.1 Sol low（定义名 sol），对照 tmp/preview-sonnet/
-           "deep": ("deepseek-api-deep", "deep-rough-read-v0.2"),   # 2026-11-28 起官方 API（OpenCode Go 额度用完，X8）；11-26–28 dsh web，11-25 官方 API，10-31 起 oc-web，再之前 deepseek-ark-web-deep
-           "rough": ("terra-codex-rough", "rough-read-v0.2")}    # 2026-11-02 起 Terra（之前 10-19 起 luna-codex-rough，再之前 deepseek-ark-web-rough + deep-rough-read-v0.1）；v0.2（10-26）：原话不是中文的，提法照原文写进「」
+           # 精读、粗读缺省走 codex（2026-12-01）；实例配置 [observe].deep_model、rough_model 换模型定义
+           "deep": (instance.READ_MODELS.get("deep", "terra-codex-deep"), "deep-rough-read-v0.2"),
+           "rough": (instance.READ_MODELS.get("rough", "luna-codex-rough"), "rough-read-v0.2")}    # v0.2（10-26）：原话不是中文的，提法照原文写进「」
 MODELS = {**preview.MODELS, **deep_rough_read.MODELS}
 # 预览可以用的模型，按额度轮着用（2026-10-20：有程序兜底，Sol、Sonnet 效果差不多）。先后由节律按额度给（rhythm.pick），
 # 不给时用 CURRENT 里的；一个环境错误就换下一个。各自是一个 Operator，同一个提示词。
@@ -88,6 +89,8 @@ def operator(conn, step="preview", register_new=True, name=None, prompt=None):
     default, current = CURRENT[step]
     prompt = prompt or current
     name = name or default
+    if name not in MODELS:
+        raise ValueError(f"没有这个模型定义：{name}（实例配置 [observe].{step}_model）；有：{'、'.join(sorted(MODELS))}")
     body = (PROMPTS / f"{prompt}.md").read_bytes()   # 模板属于做法；实际称呼在 act 的表达上下文中
     model = MODELS[name]()
     iso = getattr(model, "isolation", "") or NA
