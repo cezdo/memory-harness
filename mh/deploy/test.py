@@ -4,6 +4,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 from . import migrate
@@ -115,12 +116,86 @@ class Migrate(unittest.TestCase):
         old = machine(self.root / "old")
         bundle = self.root / "bundle"
         migrate.export(bundle, **self.kw(*old))
+        rel = ".claude/projects/p/s.jsonl"
+        source = bundle / "home" / rel
         new = self.root / "new/home"
-        (new / ".claude/projects/p").mkdir(parents=True)
-        (new / ".claude/projects/p/s.jsonl").write_text("different\n")
-        with self.assertRaises(SystemExit) as e:
-            migrate.import_(bundle, home=new, data=new / "d", config=new / "c", log=io.StringIO())
-        self.assertIn("s.jsonl", str(e.exception))
+        target = new / rel
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"[]\n")      # 和包里一样长，但内容不同
+        source_mtime = source.stat().st_mtime_ns
+        os.utime(target, ns=(source_mtime, source_mtime))
+        self.assertEqual(target.stat().st_size, source.stat().st_size)
+        self.assertEqual(target.stat().st_mtime_ns, source_mtime)
+        kw = dict(home=new, data=new / "d", config=new / "c", log=io.StringIO())
+
+        with self.assertRaisesRegex(SystemExit, "s.jsonl"):
+            migrate.import_(bundle, **kw)
+        self.assertEqual(target.read_bytes(), b"[]\n")
+        self.assertFalse((new / "d").exists())     # 先查完冲突，不动任何目标
+        self.assertFalse(list(target.parent.glob("s.jsonl.before-import-*")))
+
+        from unittest.mock import patch
+        with patch.object(migrate, "datetime") as clock:
+            clock.now.return_value = datetime(2000, 1, 1)
+            migrate.import_(bundle, force=True, **kw)
+            self.assertEqual(target.read_bytes(), b"{}\n")
+            backup = target.with_name("s.jsonl.before-import-20000101-000000")
+            self.assertEqual(backup.read_bytes(), b"[]\n")
+
+            target.write_bytes(b"42\n")
+            migrate.import_(bundle, force=True, **kw)
+            self.assertEqual(target.read_bytes(), b"{}\n")
+            self.assertEqual(backup.read_bytes(), b"[]\n")
+            self.assertEqual(target.with_name(backup.name + "-2").read_bytes(), b"42\n")
+
+    def test_identical_files_stay_even_with_different_mtimes(self):
+        old = machine(self.root / "old")
+        bundle = self.root / "bundle"
+        migrate.export(bundle, **self.kw(*old))
+        new = self.root / "new/home"
+        rel = ".claude/projects/p/s.jsonl"
+        files = [(bundle / "config/a.key", new / "c/a.key"), (bundle / "home" / rel, new / rel)]
+        before = {}
+        for source, target in files:
+            target.parent.mkdir(parents=True)
+            target.write_bytes(source.read_bytes())
+            os.utime(target, (1, 1))
+            target.chmod(0o600)
+            self.assertNotEqual(target.stat().st_mtime_ns, source.stat().st_mtime_ns)
+            before[target] = target.stat()
+        kw = dict(home=new, data=new / "d", config=new / "c", log=io.StringIO())
+
+        migrate.import_(bundle, **kw)
+        for source, target in files:
+            with self.subTest(target=target.name):
+                self.assertEqual(target.read_bytes(), source.read_bytes())
+                self.assertEqual(target.stat().st_mtime_ns, before[target].st_mtime_ns)
+                self.assertEqual(target.stat().st_mode, before[target].st_mode)
+                self.assertFalse(list(target.parent.glob(f"{target.name}.before-import-*")))
+        self.assertEqual(migrate.counts(new / "d/engram.db"), {"t": 5})
+        self.assertTrue((new / "c/instance.toml").is_file())
+
+    def test_nested_link_conflict_backs_up_link(self):
+        old = machine(self.root / "old")
+        bundle = self.root / "bundle"
+        rel = ".claude/projects/p/s.jsonl"
+        (old[0] / rel).unlink()
+        (old[0] / rel).symlink_to("source.jsonl")
+        migrate.export(bundle, **self.kw(*old))
+        new = self.root / "new/home"
+        target = new / rel
+        target.parent.mkdir(parents=True)
+        target.symlink_to("unrelated.jsonl")
+        kw = dict(home=new, data=new / "d", config=new / "c", log=io.StringIO())
+
+        with self.assertRaisesRegex(SystemExit, "s.jsonl"):
+            migrate.import_(bundle, **kw)
+        self.assertEqual(os.readlink(target), "unrelated.jsonl")
+
+        migrate.import_(bundle, force=True, **kw)
+        self.assertEqual(os.readlink(target), "source.jsonl")
+        backup, = target.parent.glob("s.jsonl.before-import-*")
+        self.assertEqual(os.readlink(backup), "unrelated.jsonl")
 
     def test_real_sources(self):
         """来源模块的目录都在家目录下（数据目录里的随隔离 home 留下）。"""

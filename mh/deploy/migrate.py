@@ -20,6 +20,7 @@ import sys
 import tomllib
 from datetime import datetime
 from pathlib import Path
+from stat import S_ISDIR, S_ISLNK, S_ISREG
 
 VERSION = 1
 LOOPS = ("observe", "form", "tidy")      # 写库的三个循环：各自常驻时拿着数据目录里的 <名>.lock（rhythm.lock）
@@ -209,17 +210,35 @@ def export(dest, *, data=None, home=None, config=None, roots=None, live=False, m
     return manifest
 
 
-def _conflicts(src, dst):
-    """src 里的文件在 dst 已有、内容（大小或时间）不同的。"""
-    out = []
-    files = [src] if src.is_file() else [p for p in src.rglob("*") if p.is_file()]
-    for f in files:
-        t = dst / f.relative_to(src) if src.is_dir() else dst
-        if t.exists():
-            a, b = f.stat(), t.stat()
-            if (a.st_size, int(a.st_mtime)) != (b.st_size, int(b.st_mtime)):
-                out.append(t)
-    return out
+def _same_file(src, dst, a, b):
+    if S_ISLNK(a.st_mode) and S_ISLNK(b.st_mode):
+        return os.readlink(src) == os.readlink(dst)
+    if not (S_ISREG(a.st_mode) and S_ISREG(b.st_mode)) or a.st_size != b.st_size:
+        return False
+    # 同样大小、同样时间戳也可能是不同内容；分块比，不把原文整份读进内存。
+    with src.open("rb") as left, dst.open("rb") as right:
+        for chunk in iter(lambda: left.read(64 * 1024), b""):
+            if chunk != right.read(len(chunk)):
+                return False
+        return not right.read(1)
+
+
+def _import_copies(src, dst, *, replace=False):
+    """列出要拷的（源、目标、是否需留底）；合并已有目录，跳过内容相同的文件。"""
+    try:
+        b = dst.lstat()
+    except FileNotFoundError:
+        yield src, dst, False
+        return
+    if not replace:
+        a = src.lstat()
+        if S_ISDIR(a.st_mode) and S_ISDIR(b.st_mode):
+            for child in sorted(src.iterdir()):
+                yield from _import_copies(child, dst / child.name)
+            return
+        if _same_file(src, dst, a, b):
+            return
+    yield src, dst, True
 
 
 def import_(src, *, data=None, home=None, config=None, force=False, log=sys.stdout):
@@ -237,17 +256,24 @@ def import_(src, *, data=None, home=None, config=None, force=False, log=sys.stdo
     pairs = [(src / "data" / n, data / n) for n in manifest["plan"]["take"]]
     pairs += [(src / "home" / r, home / r) for r in manifest["originals"]]
     pairs += [(src / "config" / n, config / n) for n in manifest["config"]]
-    clash = [d for s, d in pairs if s.name == "engram.db" and d.exists()]
-    clash += [c for s, d in pairs if s.name != "engram.db" and s.exists() for c in _conflicts(s, d)]
+    copies = [item for s, d in pairs if os.path.lexists(s)
+              for item in _import_copies(s, d, replace=s.name == "engram.db")]
+    clash = [d for _, d, conflict in copies if conflict]
     if clash and not force:
         raise SystemExit("目标已有、内容不同的（--force 会先改名留底）：\n" + "\n".join(f"  {c}" for c in clash))
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    targets = {d for _, d, _ in copies}
     for c in clash:
-        c.rename(c.with_name(f"{c.name}.before-import-{stamp}"))
-        print(f"留底：{c} → {c.name}.before-import-{stamp}", file=log)
-    for s, d in pairs:
-        if s.exists():
-            _copy(s, d)
+        name = f"{c.name}.before-import-{stamp}"
+        backup = c.with_name(name)
+        suffix = 1
+        while backup in targets or os.path.lexists(backup):
+            suffix += 1
+            backup = c.with_name(f"{name}-{suffix}")
+        c.rename(backup)
+        print(f"留底：{c} → {backup.name}", file=log)
+    for s, d, _ in copies:
+        _copy(s, d)
     got = counts(data / "engram.db")
     diff = {k: (v, got.get(k)) for k, v in manifest["counts"].items() if got.get(k) != v}
     if diff:
