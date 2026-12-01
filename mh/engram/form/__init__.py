@@ -1434,12 +1434,20 @@ def _attach_exhausted(conn, h, unit, workspace, ops):
     return bool(failed) and (len(failed) == 2 or _attach_step(conn, workspace) in failed)
 
 
-def _batchable(conn, h, u, ops):
+def _attach_workspace_ready(info):
+    return (not st.worktree_uncertain(info["cwd"])
+            or (info["source"], info["session"]) in st.SESSION_WORKSPACE)
+
+
+def _batchable(conn, h, u, ops, packed_units):
     """只在没有可做的步骤时让出批次。重做失败满的，旧 pack 仍可能有下游要做。"""
-    unit = u["unit"]
-    return (_pack_due(h, u, ops["pack"]) or _label_due(h, unit, ops["label"])
-            or (_labeled(h, unit) and not _complete(h, unit)
-                and not _attach_exhausted(conn, h, unit, u["session"]["workspace"], ops)))
+    unit, info = u["unit"], u["session"]
+    return (_pack_due(h, u, ops["pack"])
+            # 被前段挡着的起名：前段做得下去就留在批里（挂线按时间顺序要等它）；这段会话卡在工作区待确认才让出
+            or (_label_due(h, unit, ops["label"]) and (_attach_workspace_ready(info)
+                or _label_ready(conn, h, unit, info["workspace"], ops, packed_units)))
+            or (_labeled(h, unit) and not _complete(h, unit) and _attach_workspace_ready(info)
+                and not _attach_exhausted(conn, h, unit, info["workspace"], ops)))
 
 
 def _blocks_label(conn, h, unit, workspace, ops):
@@ -1447,6 +1455,22 @@ def _blocks_label(conn, h, unit, workspace, ops):
     if _complete(h, unit) or any(_failed(h, s, unit, ops[s]) for s in ("pack", "label")):
         return False
     return not _labeled(h, unit) or not _attach_exhausted(conn, h, unit, workspace, ops)
+
+
+def _packed_units(h):
+    grouped = collections.defaultdict(list)
+    for step, unit in h.ok:
+        if step == "pack":
+            grouped[unit[:2]].append(unit)
+    return grouped
+
+
+def _label_ready(conn, h, unit, workspace, ops, packed_units):
+    if not _label_due(h, unit, ops["label"]):
+        return False
+    # 续上的要等前面的单位挂好线，才看得到原来的入口。
+    before = (x for x in packed_units.get(unit[:2], ()) if x[2] < unit[2])
+    return not any(_blocks_label(conn, h, x, workspace, ops) for x in before)
 
 
 def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stderr, models=None, now=None, corpus=None):
@@ -1461,7 +1485,8 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
     if session is None:
         auto_repack(conn, log=log)                  # pack 检查仍不合规的，form 给自己写重做申请（有上限）
     h = history(conn)
-    todo = [u for u in units(conn, now, session) if _batchable(conn, h, u, ops)][:limit]
+    packed_units = _packed_units(h)
+    todo = [u for u in units(conn, now, session) if _batchable(conn, h, u, ops, packed_units)][:limit]
 
     def parallel(jobs, store_one, tag):
         nonlocal done, env
@@ -1497,13 +1522,11 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
         return done, env
     # ② label（整理出“无”的单位没有陈述，不写会话入口）
     corpus = corpus or retrieve.Corpus(conn)
+    packed_units = _packed_units(h)                   # pack 可能刚补进同会话的前一段
     jobs = []
     for u in todo:
         unit = u["unit"]
-        if _label_due(h, unit, ops["label"]):
-            before = (x for step, x in h.ok if step == "pack" and x[:2] == unit[:2] and x[2] < unit[2])
-            if any(_blocks_label(conn, h, x, u["session"]["workspace"], ops) for x in before):
-                continue                   # 续上的要等这段会话前面的单位挂好线，才看得到原来的入口
+        if _label_ready(conn, h, unit, u["session"]["workspace"], ops, packed_units):
             pa = h.ok[("pack", unit)]
             if _keep_entry(conn, u):
                 state = carry_entry(conn, u, pa, h)
@@ -1526,7 +1549,7 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
             if _failed(h, "pack", unit, ops["pack"]) or _failed(h, "label", unit, ops["label"]):
                 continue
             break
-        if st.worktree_uncertain(u["session"]["cwd"]) and (u["session"]["source"], u["session"]["session"]) not in st.SESSION_WORKSPACE:
+        if not _attach_workspace_ready(u["session"]):
             print(f"[挂线] {unit[1][:12]}：跳过，工作树已删、工作区待确认", file=log, flush=True)
             continue                                                   # 等模型或用户确认归类；确认前不自动挂线
         step = _attach_step(conn, u["session"]["workspace"])

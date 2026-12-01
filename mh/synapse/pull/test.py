@@ -789,6 +789,40 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         self.assertIn("范围终点不能小于起点", pull.relive(self.conn, ["T1:S5-S2"], session="t", cwd="/w"))
         self.assertEqual(pull._ranges(["T1:S9", "T1:S10", "T1:S15", "T2:S16"]), "T1:S9-S10、T1:S15、T2:S16")
 
+    def test_vector_ignores_proxy(self):
+        """系统或环境里配了代理（哪怕指向没人听的端口），连本机的向量服务也直连。"""
+        import threading
+        import urllib.request
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from pathlib import Path
+        from unittest.mock import patch
+        from . import vector
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Length", "11")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+
+            def log_message(self, *a):
+                pass
+
+        srv = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        key = Path(self.dir) / "vector.key"
+        key.write_text("k")
+        dead = "http://127.0.0.1:9"
+        try:
+            with patch.dict(os.environ, {"http_proxy": dead, "HTTP_PROXY": dead, "no_proxy": "", "NO_PROXY": ""}), \
+                    patch.object(urllib.request, "_opener", None), patch.object(vector, "KEY_FILE", key), \
+                    patch.object(vector, "URL", f"http://127.0.0.1:{srv.server_port}"):
+                self.assertEqual(vector._post("/search", {}), {"ok": True})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_mcp(self):
         names = [t["name"] for t in mcp.handle(self.conn, {"id": 1, "method": "tools/list"})["result"]["tools"]]
         self.assertEqual(names, ["evoke", "relive", "roam", "yorimichi", "shiori"])      # v0.36 撤了 feedback，v0.41 撤了 observe-now，v0.44 加 shiori

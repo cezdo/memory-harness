@@ -19,13 +19,15 @@ KEY_FILE = Path(str(CONF.get("key_file", ""))).expanduser() if CONF.get("key_fil
 TIMEOUT, SYNC_MAX, K = 4, 300, 300
 ENABLED = bool(URL and KEY_FILE)
 _STATE = {"down_until": 0.0}
+# 向量服务在本机或局域网，不走代理：urlopen 第一次用时记住系统代理，常驻进程之后一直照它发（2026-12-01）
+_OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
 def _post(path, obj, timeout=TIMEOUT):
     key = KEY_FILE.read_text().strip()
     req = urllib.request.Request(URL + path, json.dumps(obj, ensure_ascii=False).encode(),
                                  {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
-    return json.load(urllib.request.urlopen(req, timeout=timeout))
+    return json.load(_OPEN(req, timeout=timeout))
 
 
 def texts(L):
@@ -73,8 +75,13 @@ def _main_db(conn):
         return False
 
 
+def enabled_for(conn):
+    """只让当前实例的默认库使用本实例配置的向量服务。"""
+    return ENABLED and _main_db(conn)
+
+
 def _ready(L):
-    if not ENABLED or time.time() < _STATE["down_until"] or not _main_db(L.conn):
+    if time.time() < _STATE["down_until"] or not enabled_for(L.conn):
         return False
     if getattr(L, "_vector_synced", False):
         return True
@@ -94,7 +101,7 @@ def _down(e):
 
 def align(conn, clauses, items, timeout=TIMEOUT):
     """每个事件对到最像的分句（relive 的来源按分句排，2026-11-05）。→ [分句序号…]，用不了返回 None（照旧按 form 写下的顺序）。"""
-    if not ENABLED or len(clauses) < 2 or not items or time.time() < _STATE["down_until"] or not _main_db(conn):
+    if len(clauses) < 2 or not items or time.time() < _STATE["down_until"] or not enabled_for(conn):
         return None
     try:
         best = _post("/align", {"clauses": clauses, "items": items}, timeout)["best"]
@@ -106,7 +113,7 @@ def align(conn, clauses, items, timeout=TIMEOUT):
 
 def search(conn, text, k=50, prefix="s:", timeout=1.5):
     """只查、不同步（联想的钩子用：每一轮都要等它，同步交给整理循环）。返回 [(编号, 分数)…]，用不了返回 None。"""
-    if not ENABLED or not text.strip() or time.time() < _STATE["down_until"] or not _main_db(conn):
+    if not text.strip() or time.time() < _STATE["down_until"] or not enabled_for(conn):
         return None
     try:
         return [(k_, s) for k_, s in _post("/search", {"text": text, "k": k, "prefix": prefix}, timeout)["hits"]]

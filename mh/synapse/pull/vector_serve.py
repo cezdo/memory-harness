@@ -17,6 +17,8 @@ from pathlib import Path
 import numpy as np
 
 DIM, CAP, BATCH = 1024, 480, 32      # bge-m3 单条最多 512 token（physical batch），中文约一字一 token，截到 480 字
+# 嵌入服务在本机或局域网，不走代理：macOS 上 urlopen 取系统代理并记在进程里，系统代理换了端口后每次嵌入都被拒（2026-12-01）
+_OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
 class Store:
@@ -43,7 +45,7 @@ class Store:
         for i in range(0, len(texts), BATCH):
             body = json.dumps({"model": "bge-m3", "input": [t[:CAP] or "（空）" for t in texts[i:i + BATCH]]}, ensure_ascii=False).encode()
             req = urllib.request.Request(self.embed_url, body, {"Content-Type": "application/json", "Authorization": f"Bearer {self.key}"})
-            d = json.load(urllib.request.urlopen(req, timeout=300))
+            d = json.load(_OPEN(req, timeout=300))
             out += [x["embedding"] for x in sorted(d["data"], key=lambda x: x["index"])]
         m = np.asarray(out, np.float32).reshape(-1, DIM)
         return m / np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9)
