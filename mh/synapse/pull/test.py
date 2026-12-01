@@ -723,6 +723,78 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         with mock.patch.object(A, "QUIET", frozenset({"静音词"})):
             self.assertEqual(A.missing(data, toks, "近况 周防 高通滤波器 特事特办 主循环 静音词", lookup), ["周防", "主循环"])
 
+    def test_range_continuation_through_mcp(self):
+        def request(handle, page=1):
+            result = mcp.handle(self.conn, {"id": 1, "method": "tools/call", "params": {
+                "name": "relive", "arguments": {"handles": [handle], "page": page, "session": "t", "cwd": "/w"}
+            }})["result"]
+            self.assertFalse(result["isError"])
+            return result["content"][0]["text"]
+
+        for prefix in ("T1:", "L1:"):
+            handle = prefix + "S1-S10"
+            first = request(handle)
+            self.assertIn("本次查 S1–S8", first)
+            self.assertIn(prefix + "S9-S10", first)
+            self.assertNotIn("S9：没有这一条", first)
+            second = request(handle, 2)
+            self.assertIn("本次查 S9–S10", second)
+            self.assertIn("S9：没有这一条", second)
+            self.assertIn("S10：没有这一条", second)
+            self.assertNotIn("接着读", second)
+            self.assertIn("本次查 S9–S10", request(prefix + "S9-S10"))
+            self.assertIn("第 3 页没有了", request(handle, 3))
+            self.assertIn("终点不能小于起点", request(prefix + "S10-S1"))
+            self.assertIn("本次查 S1–S8", request(prefix + "S1-S8"))
+
+    def test_range_continuation_through_cli(self):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        self.conn.commit()
+        env = dict(os.environ, MH_DB=str(self.dir / "engram.db"), MH_HOME=str(self.dir),
+                   MH_INSTANCE=str(self.dir / "instance.toml"))
+        out = subprocess.run([sys.executable, "-m", "mh", "relive", "--page", "2", "T1:S1-S10"],
+                             cwd=Path(pull.__file__).resolve().parents[3], env=env,
+                             text=True, capture_output=True, check=True).stdout
+        self.assertIn("本次查 S9–S10", out)
+
+    def test_said_original_continuation_through_mcp(self):
+        from unittest.mock import patch
+        original = ("甲" * 399) + "\n" + ("乙" * 400) + "尾句"
+        event = f"E{self.e[0]}"
+
+        def request(handle, said=False):
+            result = mcp.handle(self.conn, {"id": 1, "method": "tools/call", "params": {
+                "name": "relive", "arguments": {"handles": [handle], "said": said, "session": "t", "cwd": "/w"}
+            }})["result"]
+            self.assertFalse(result["isError"])
+            text = result["content"][0]["text"]
+            self.assertEqual(text, self._uses()[-1]["shown"])
+            return text
+
+        with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), original), ("A2", (2, "A2"), "短段")]):
+            first = request(event, True)
+            positions = [(1, 400), (401, 800), (801, 802)]
+            pieces = []
+            text = first
+            for i, (start, end) in enumerate(positions):
+                prefix = f"[U1]（第 {start}–{end} 字，共 802 字） "
+                at = text.index(prefix) + len(prefix)
+                pieces.append(text[at:at + end - start + 1])
+                if i < len(positions) - 1:
+                    cursor = re.search(r"E\d+:Q\d+-[0-9a-f]{16}", text).group()
+                    text = request(cursor)
+            self.assertEqual("".join(pieces), original)
+            self.assertIn("[A2] 短段", text)
+            self.assertNotIn("原话未读完", text)
+        with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), original + "改")]):
+            self.assertIn("原话已变化", request(cursor))
+        with patch.object(pull, "_said_segments", return_value=[("U1", (1, "U1"), None)]):
+            self.assertIn("[U1]（找不到）", request(event, True))
+
     def test_mcp(self):
         names = [t["name"] for t in mcp.handle(self.conn, {"id": 1, "method": "tools/list"})["result"]["tools"]]
         self.assertEqual(names, ["evoke", "relive", "roam", "yorimichi", "shiori"])      # v0.36 撤了 feedback，v0.41 撤了 observe-now，v0.44 加 shiori

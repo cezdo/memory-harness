@@ -126,7 +126,7 @@ def main():
     gt = sub.add_parser("relive", help="按句柄读记忆（同 MCP 工具 relive）")
     gt.add_argument("ks", nargs="*", metavar="句柄")
     gt.add_argument("--source", action="store_true", help="来源：陈述依据的 E，J 的旧会话记录和同一段会话现在的话题")
-    gt.add_argument("--said", action="store_true", help="原话：陈述、E 沿出处走到原话")
+    gt.add_argument("--said", action="store_true", help="陈述给原话预览；E 给原话，长段用返回的续读句柄")
     gt.add_argument("--near", action="store_true", help="陈述：连同所在话题里前后各 3 条")
     gt.add_argument("--recall", nargs="?", const="all", default=None, metavar="N|all",
                     help="历史：all 或数字 N")

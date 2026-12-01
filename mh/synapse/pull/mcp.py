@@ -38,7 +38,7 @@ CODEX_HINT = "memory-harness memory tools (evoke, relive, roam, yorimichi, shior
 
 NOTE = {"note": {"type": "string", "description": "一句话意见"}}
 WINDOW = {      # relive、roam 的翻页：一页固定 8 条，没有 limit（evoke 连 page 也没有，v0.17；relive、roam 去掉 limit，v0.24）
-    "page": {"type": "integer", "description": "第几页，从 1 起（一页 8 条）"}, **NOTE}
+    "page": {"type": "integer", "description": "第几页，从 1 起（一页 8 条；正文或陈述范围）"}, **NOTE}
 
 TOOLS = [
     {"name": "evoke",
@@ -56,7 +56,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "handles": {"type": "array", "items": {"type": "string"}, "description": "句柄，一个或几个"},
          "source": {"type": "boolean", "description": "来源：陈述依据的 E；J 的旧会话"},
-         "said": {"type": "boolean", "description": "走到原话"},
+         "said": {"type": "boolean", "description": "陈述给预览；E 给原话，未读完时用返回的 E:Q 句柄续读"},
          "near": {"type": "boolean", "description": "陈述：连同所在话题里前后各 3 条（▶ 是要的那条）"},
          **WINDOW},
          "required": ["handles"]}},
