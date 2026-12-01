@@ -1463,6 +1463,22 @@ class BackfillTest(unittest.TestCase):
         self.assertAlmostEqual(backfill.floor_of([now - 60]), now - 60, delta=3)
         self.assertAlmostEqual(backfill.floor_of([now - 86400 * 10], days=3), now - 86400 * 3, delta=5)
 
+    def test_sync_ssh_uses_forwarded_port(self):
+        from unittest import mock
+        from . import backfill, listen
+
+        with mock.patch.object(backfill, "load", return_value=(set(), [])), \
+                mock.patch.object(backfill, "targets", return_value=[]), \
+                mock.patch.object(backfill, "free_port", return_value=5801) as free, \
+                mock.patch.object(listen, "config", return_value=("fixture", "fixture.invalid:5701", 5700, "")), \
+                mock.patch.object(listen, "tunnel") as tunnel, mock.patch.object(listen, "WS") as ws:
+            self.assertEqual(backfill.sync(log=lambda _: None), 0)
+        free.assert_called_once_with(5800)
+        tunnel.assert_called_once_with("fixture", "fixture.invalid:5701", 5801)
+        ws.assert_called_once_with("127.0.0.1", 5801, headers=[])
+        ws.return_value.close.assert_called_once()
+        tunnel.return_value.terminate.assert_called_once()
+
     def test_sync(self):
         import socket
         import struct
@@ -1518,7 +1534,7 @@ class BackfillTest(unittest.TestCase):
                     mock.patch.object(listen, "config", return_value=(None, f"127.0.0.1:{port}", port, "t0k")), \
                     mock.patch.object(listen, "groups", return_value={100000001}), \
                     mock.patch.object(listen, "private", return_value=()), \
-                    mock.patch.object(backfill, "free_port", return_value=port):
+                    mock.patch.object(backfill, "free_port", side_effect=AssertionError("直连不分配隧道端口")):
                 self.assertEqual(backfill.sync(write=True, days=3650, log=out.write), 1)
             rows = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
         t.join(5)

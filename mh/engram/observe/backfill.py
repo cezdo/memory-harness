@@ -85,7 +85,7 @@ def sync(write=False, days=3, count=2000, log=print):
     log(f"文件里 {len(ids)} 条消息，最早 {human(min(times)) if times else '-'}；看 {human(floor)} 之后")
 
     ssh, remote, local, token = listen.config()
-    port = free_port(local + 100)
+    port = free_port(local + 100) if ssh else local
     proc = listen.tunnel(ssh, remote, port) if ssh else None
     if ssh and not proc:
         raise RuntimeError("隧道起不来")
