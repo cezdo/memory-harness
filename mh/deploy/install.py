@@ -343,10 +343,20 @@ def main(argv):
         if any(s.state == TODO for s in steps):
             print("\n加 --apply 做“缺”的那些步；“人”的要先处理")
         return
-    for s in steps:
-        if s.state == TODO and s.do:
-            print(f"\n做：{s.name}", flush=True)
-            s.do()
+    def apply(actions):
+        for s in actions:
+            if s.state == TODO and s.do:
+                print(f"\n做：{s.name}", flush=True)
+                s.do()
+
+    fresh_data = a.role == "server" and a.fresh and a.services and any(
+        s.name == "数据" and s.state == TODO for s in steps)
+    apply(steps)
+    if fresh_data:
+        # 建库是服务的前置条件；只补执行刚刚解锁的服务，不重跑安装步骤。
+        deferred = {s.name for s in steps if s.state == HUMAN and
+                    (s.name.startswith("服务 ") or s.name == "MCP 服务")}
+        apply(s for s in build() if s.name in deferred)
     print("\n装完再看一遍：")
     steps = build()
     show(steps)

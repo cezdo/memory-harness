@@ -210,6 +210,27 @@ class Install(unittest.TestCase):
         s.do()
         self.assertEqual(self.install.data_step(db).state, self.install.OK)
 
+    def test_fresh_apply_replans_dependent_services(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        ins, events = self.install, []
+
+        def build(_source, _pip_index, services, fresh):
+            self.assertTrue(services and fresh)
+            db_ready = "data" in events
+            def service(name):
+                return ins.Step(name, ins.OK if name in events else ins.TODO if db_ready else ins.HUMAN,
+                                "fixture", lambda: events.append(name))
+            return [ins.Step("数据", ins.OK if db_ready else ins.TODO, "fixture", lambda: events.append("data")),
+                    service("服务 fixture"), service("MCP 服务")]
+
+        with patch.object(ins, "server_steps", side_effect=build), contextlib.redirect_stdout(io.StringIO()):
+            ins.main(["server", "--fresh", "--services", "--no-verify"])
+            self.assertEqual(events, [])
+            ins.main(["server", "--fresh", "--services", "--apply", "--no-verify"])
+        self.assertEqual(events, ["data", "服务 fixture", "MCP 服务"])
+
     def test_test_modules(self):
         mods = self.install.test_modules()
         self.assertIn("mh.deploy.test", mods)
