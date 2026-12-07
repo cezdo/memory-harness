@@ -1,4 +1,4 @@
-"""relive 话题超窗时先给会话结构（D4，用户 2026-11-05：格式化的更好读；design/synapse/设计.md“relive”）。纯程序。
+"""relive 话题超窗时先给会话结构（用户 2026-11-05：格式化的更好读；design/synapse/设计.md“relive”）。纯程序。
 
 结构是 form 的产物（engram/form/structure.py，act_detail 里 step = structure）：问题下面排回应它的方向、判断、遗留，证据缩进一层；
 节点后面写谁提的、来自哪几条陈述（S 序号，就是这个话题的句柄）、和别的节点的关系；判断带“因为”，问题带原问。
@@ -26,7 +26,7 @@ def latest(conn, session, items):
 
 
 def render(d, seq):
-    """seq(n)：陈述编号（从 1 起）→ 显示的序号（S5）。→ 行的列表。"""
+    """seq(n)：陈述编号（从 1 起）→ 显示的序号。→ 行的列表。"""
     nodes = {n["id"]: n for n in d["nodes"]}
     src = lambda ids: "、".join(seq(i) for i in ids)
     rel = lambda nid: "；".join(f"{MARK[e['type']]} {e['to']}" for e in d["edges"] if e["from"] == nid and e["type"] in MARK)

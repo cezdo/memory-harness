@@ -5,7 +5,7 @@
 - 不可变：Claim、原文、发生记录、Operator 登记由触发器挡住 UPDATE / DELETE（原文只追加、只取代不覆盖）。
   可以改的只有采集的更正（turn_detail 只从无到有）、会话的元数据和采集缓存。删除（用户要求时）另走 deletion，留一条记录。
 - 句柄：E = event.id，J = judgment.id，C = cognition.id。form 的内部数据（逐轮记录、会话记录）在 form_record：有编号，没有对外句柄。
-  form 的产物会话入口（session_entry）、话题线（topic_line）和挂线（attachment）是抽象 J（B2，2026-10-18）；对外句柄等 Synapse 换库（第 6 步）再定。
+  form 的产物会话入口（session_entry）、话题线（topic_line）和挂线（attachment）是抽象 J（2026-10-18）；对外句柄等 Synapse 换库（第 6 步）再定。
 - inputs（看了什么）是 JSON：{"<种类>": [编号…]}，种类是 Occurrence 的角色（turn、act、use……）或 Claim 的种类（event、judgment、
   cognition、form_record）。
 """
@@ -27,6 +27,7 @@ DEFAULT_DB = HOME / "engram.db"
 # 照常记录，但不计入“失败几次就不再重试”的上限（执行状态不等于认识状态）。超时不在此列：长轮次可能每次都超时；
 # 两种都沾的（超时的字样加上额度、限流）按环境错误算。
 ENVIRONMENTAL = re.compile(r"quota|insufficient|balance|rate.?limit|usage limit|too many requests|\b40[23]\b|\b429\b|\b50[23]\b"
+                           r"|\b(?:HTTP(?: Error)?[: ]+50[04]\b|500\s*:?\s*Internal Server Error|504\s*:?\s*Gateway Time-?out)"
                            r"|overloaded|\bmodel is at capacity\b|connection (refused|reset|error|aborted)|ECONN|ENOTFOUND|EAI_AGAIN|network"
                            r"|\b(?:SSLEOFError|IncompleteRead)\("
                            r"|waiting for service|did not activate|can.t find source path|远端调用连不上|远端的 Operator 不一致|代跑连不上|代跑的 Operator 不一致|not supported when using Codex with a ChatGPT account|额度|余额|欠费|限流|网络|订阅|高峰时段"
@@ -466,7 +467,7 @@ def workspace(cwd):
     仓库都算它的（2026-11-24）；再往上看所在 git 仓库根目录（跳过家目录本身的仓库，子目录或文件路径都能算回仓库根，
     2026-11-19 合并 push.workspace）；其余取路径最后一节。
     worktree（Claude Code、Zeron、tmp/worktrees，见 unworktree）先算回所在的仓库。没有 cwd 返回 ""。
-    客户端推来的路径先换成本机家目录下的（instance.local，X7 2026-11-26）。"""
+    客户端推来的路径先换成本机家目录下的（instance.local，2026-11-26）。"""
     c = unworktree(instance.local(cwd))
     if not c or absent(c):
         return ""
@@ -531,7 +532,7 @@ def reachable(conn, ws):
 
 
 # 按会话更正工作区（SESSION_WORKSPACE，实例配置）：会话从别的目录启动、实际在另一个仓库里干活的，手工更正。
-# 按写进的文件自动判断有反例（在 dsh 里接 Synapse 的会话写的是 dsh 的文件），规则等案例多了再定；见案例日志 10-20。
+# 按写进的文件自动判断有反例（在 dsh 里接 Synapse 的会话写的是 dsh 的文件），规则等案例多了再定（2026-10-20）。
 
 
 def session_workspace(source, session, cwd):

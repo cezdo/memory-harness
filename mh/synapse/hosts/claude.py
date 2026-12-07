@@ -14,7 +14,7 @@ RUN = Path(os.environ.get("MH_HOME", Path.home() / ".local/share/memory-harness"
 
 def _parent(pid):
     """pid 的 (父进程, 名字们)；读不到给 (0, ())。Linux 读 /proc；别的平台（macOS）问 ps：claude 的可执行文件名是版本号，
-    改的是进程标题，所以 ucomm 和 command 的第一段都看（macOS 上哪个是 claude 待迁过去实测，X4）。"""
+    改的是进程标题，所以 ucomm 和 command 的第一段都看（macOS 上哪个是 claude 待迁过去实测）。"""
     if sys.platform.startswith("linux"):
         try:
             stat = Path(f"/proc/{pid}/stat").read_text()
@@ -42,7 +42,7 @@ def _alive(pid):
 
 def host_pid(start=None):
     """往上找第一个叫 claude 的进程（钩子经 sh 起，MCP 直接是它的子进程）；找不到给 0。
-    宿主在别的机器上、入口经 forward 转过来的，那边找好了放在 MH_HOST_PID（“设备-pid”，X7）。"""
+    宿主在别的机器上、入口经 forward 转过来的，那边找好了放在 MH_HOST_PID（“设备-pid”）。"""
     if not start and os.environ.get("MH_HOST_PID"):
         return os.environ["MH_HOST_PID"]
     pid = start or os.getppid()

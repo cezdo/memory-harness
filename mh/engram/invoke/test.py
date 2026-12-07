@@ -144,7 +144,7 @@ class InvokeTest(unittest.TestCase):
             [t.start() for t in ts]
             [t.join() for t in ts]
             self.assertEqual(peak[0], 2)
-            peak[0] = 0                                       # 内存紧（X9）：只放 0 号名额，一路一路走，不卡死
+            peak[0] = 0                                       # 内存紧：只放 0 号名额，一路一路走，不卡死
             ts = [threading.Thread(target=call, args=(Fake(), "x", _Slot(3, Path(d), free=lambda: 100, min_free=2048)))
                   for _ in range(3)]
             [t.start() for t in ts]
@@ -209,7 +209,7 @@ class Fake:
 
 
 class ServeTest(unittest.TestCase):
-    """远端调用（X2，2026-10-29）：转发后拿到的和本地一样；模型那边的错原样带回、照本地规则分类；连不上、
+    """远端调用（2026-10-29）：转发后拿到的和本地一样；模型那边的错原样带回、照本地规则分类；连不上、
     Operator 不一致、token 不对算环境错误。不碰 DshWeb。"""
 
     @classmethod
@@ -266,7 +266,7 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(self.kind(self.remote(url=dead), "abc"), ("RuntimeError", "env_error"))
 
     def test_forward(self):
-        """代跑（X7）：配了 [invoke].forward，Codex / Claude 按构造参数交给对方代跑；对方构造的不再往外转；
+        """代跑：配了 [invoke].forward，Codex / Claude 按构造参数交给对方代跑；对方构造的不再往外转；
         模型那边的错带回来照本地规则分；Operator 不一致拒绝。"""
         from unittest.mock import patch
         from . import INVOKE, Codex as Real
@@ -292,7 +292,7 @@ class ServeTest(unittest.TestCase):
 
 
 class ForwardTest(unittest.TestCase):
-    """宿主入口转给服务机（X7）：ssh 的命令行由本机的 python 命令行换解释器、仓库路径换成相对检出的拼成，带上宿主的变量。"""
+    """宿主入口转给服务机：ssh 的命令行由本机的 python 命令行换解释器、仓库路径换成相对检出的拼成，带上宿主的变量。"""
 
     def test_command(self):
         import shlex

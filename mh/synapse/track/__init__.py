@@ -1,4 +1,4 @@
-"""track：足迹（design/synapse/设计.md“track”）。换库（重构 E1a，2026-10-19）起每次拉取在新库记一条 use；
+"""track：足迹（design/synapse/设计.md“track”）。换库（重构，2026-10-19）起每次拉取在新库记一条 use；
 换库之前写进旧库的 deliveries、reads 补成了 use（Operator legacy/synapse-…；补的代码随 E4 归档旧库删了，见 git 历史）。只追加，不改已有的行。"""
 import json
 import re

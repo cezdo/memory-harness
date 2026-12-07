@@ -141,7 +141,7 @@ class EngramTest(unittest.TestCase):
         self.assertIn("取代：关系另一端的判断不存在", check.check(self.conn, self.db))
 
     def test_check_cognition_refs(self):
-        """C 的成员和表述要解析得到（D1a，2026-10-21）：绕过 cognize.write 直接写一条坏引用，检查认出来。"""
+        """C 的成员和表述要解析得到（2026-10-21）：绕过 cognize.write 直接写一条坏引用，检查认出来。"""
         op = st.operator(self.conn, "cognize-test", "cognize", "cognizer")
         act = st.occurrence(self.conn, "act", op, outcome="ok")
         st.write_act(self.conn, act, "cognize", "write", "{}", "", "", "{}")
@@ -172,7 +172,7 @@ class EngramTest(unittest.TestCase):
         self.assertNotIn("申请：", report)
         self.assertIn(f"按申请被取代的 E", report)
         self.assertNotIn(self.e1, [e["id"] for e in observe.frame(self.conn)["events"]])
-        new, old = show.trace(self.conn, f"E{e3}"), show.trace(self.conn, f"E{self.e1}")      # 回溯（C2）：取代、申请、去向
+        new, old = show.trace(self.conn, f"E{e3}"), show.trace(self.conn, f"E{self.e1}")      # 回溯：取代、申请、去向
         self.assertIn(f"取代：E{self.e1}", new)
         self.assertIn(f"申请 {rid}", new)
         self.assertIn("这条说反了", new)

@@ -106,7 +106,7 @@ def parse(path, *, exact=False):
     name = path.with_suffix("") if path.suffix == ".zst" else path
     session = Session("codex", name.stem, str(path))
     turns, cur = [], None
-    active_model = ""
+    active_model, native_turn = "", ""
     goal, said = None, None         # 用户设的目标；已经作为用户的话起过一轮的那个目标
 
     def close():
@@ -116,7 +116,8 @@ def parse(path, *, exact=False):
         if finals:
             cur["turn"].assistant = finals[-1]
             cur["turn"].commentary += finals[:-1]
-        elif cur["turn"].commentary:
+        elif cur["legacy_tail"] and not cur["turn"].ending:
+            # 旧 rollout 没有 phase，沿用最后一段的读法。明确标为 commentary 的输出始终是过程话。
             cur["turn"].assistant = cur["turn"].commentary.pop()
         turns.append(cur["turn"])
 
@@ -135,7 +136,10 @@ def parse(path, *, exact=False):
                 session.kind = KINDS.get(p.get("thread_source"), p.get("thread_source") or "user")
                 session.cwd = p.get("cwd", "")
                 session.started = p.get("timestamp", "")
+            elif t == "event_msg" and p.get("type") == "task_started":
+                native_turn = p.get("turn_id", "")
             elif t == "turn_context":
+                native_turn = p.get("turn_id", native_turn)
                 active_model = p.get("model", "")
                 session.model = active_model
             elif t == "event_msg" and p.get("type") == "thread_settings_applied":
@@ -143,8 +147,11 @@ def parse(path, *, exact=False):
                 session.model = active_model
             elif t == "event_msg" and p.get("type") == "thread_goal_updated":
                 goal = ((p.get("goal") or {}).get("objective") or "").strip() or goal
-            elif t == "event_msg" and p.get("type") == "task_complete" and cur is not None:
-                cur["turn"].closed = True
+            elif t == "event_msg" and p.get("type") in ("task_complete", "turn_aborted") and cur is not None:
+                if not p.get("turn_id") or not native_turn or p["turn_id"] == cur["turn_id"]:
+                    cur["turn"].closed = True
+                    if p["type"] == "turn_aborted":
+                        cur["turn"].ending = "aborted"
             elif t == "response_item" and p.get("type") == "message":
                 role = p.get("role")
                 if role == "user":
@@ -158,12 +165,17 @@ def parse(path, *, exact=False):
                         cur["turn"].closed = True
                         close()
                     cur = {"turn": Turn(user=text, started=o.get("timestamp", ""),
-                                        address={"line": [lineno, lineno]}), "_final": []}
+                                        address={"line": [lineno, lineno]}), "_final": [], "legacy_tail": False, "turn_id": native_turn}
                 elif role == "assistant" and cur is not None:
+                    if native_turn and cur["turn_id"] != native_turn:   # goal 的原生续接仍归原来的逻辑轮
+                        cur["turn_id"] = native_turn
+                        cur["turn"].ending, cur["turn"].closed = "", False
                     cur["turn"].note_model(p.get("model") or active_model)
                     text = _out_text(p.get("content"))
                     if text:
-                        target = cur["_final"] if p.get("phase") == "final_answer" else cur["turn"].commentary
+                        phase = p.get("phase")
+                        cur["legacy_tail"] = phase is None
+                        target = cur["_final"] if phase == "final_answer" else cur["turn"].commentary
                         target.append(text)
             elif t == "response_item" and cur is not None and p.get("type") == "reasoning":
                 for part in p.get("summary") or []:

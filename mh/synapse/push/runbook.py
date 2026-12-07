@@ -201,7 +201,7 @@ def section(ws, repo, rel, home=None, now=None):
 def window(ws, repo, rel, home=None):
     """写稿看哪些提交 → [“短哈希 说明”]，最新的在前：上一份稿写下时的 HEAD 之后的；还没写过稿（或那次 HEAD 已经不在库里）
     才退回 runbook 上次提交之后的。原来只看后者，runbook 一天改十几次时窗口总被清空：11-05 最后一次改在 22:39，
-    每天的任务 22:40 醒来看到没有提交就跳过，v0.40 上线（F5 做完）那次提交写稿的模型一直没看到（方向探索第 0 轮，2026-11-06）。"""
+    每天的任务 22:40 醒来看到没有提交就跳过，v0.40 上线（做完）那次提交写稿的模型一直没看到（方向探索第 0 轮，2026-11-06）。"""
     try:
         m = re.search(r"head=(\w+)", _draft_path(ws, home).read_text().splitlines()[0])
     except (OSError, IndexError):

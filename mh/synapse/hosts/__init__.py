@@ -4,12 +4,15 @@
 - 读上下文：各宿主自己的会话记录各一个 read_context（claude.py、codex/、dsh_log.py），返回 (上下文文本, 宿主注入的类型或 None, 找到这一句没有)。
 - 这里：认出宿主注入的轮次（不是用户在说话），记下是哪类宿主事件。
 """
+import fcntl
+import json
 import os
 import re
 import shlex
 import shutil
 import stat
 import sys
+import uuid
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,20 +32,46 @@ def python():
     return str(system) if system.exists() and not (minor and int(minor[1]) < 11) else sys.executable
 
 
-def write(path, text):
-    """宿主配置整份写好再换上去：写到一半出错不留半个文件；是链接就写它指向的那份，权限照旧。"""
-    real = Path(os.path.realpath(path))
-    real.parent.mkdir(parents=True, exist_ok=True)
-    mode = stat.S_IMODE(real.stat().st_mode) if real.exists() else None      # 新文件按 umask
-    tmp = real.with_name(f".{real.name}.mh-{os.getpid()}")
+def read_config(path):
+    """读取待修改配置的原文，保留换行；用 None 区分文件不存在和空文件。"""
     try:
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666 if mode is None else 0o600), "wb") as f:
-            f.write(text.encode())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, real)
+        return path.read_bytes().decode()
+    except FileNotFoundError:
+        return None
+
+
+def read_json_config(path, *, allow_blank=False):
+    """返回同一次读出的原文和 JSON；有些宿主把空文件当成空配置。"""
+    original = read_config(path)
+    data = {} if original is None or (allow_blank and not original.strip()) else json.loads(original)
+    return original, data
+
+
+def write(path, text, *, original):
+    """跟随配置链接，在同目录原子替换。多份安装器串行核对读到的原文，发现配置已变就留给下次重跑。"""
+    real = path.resolve()
+    real.parent.mkdir(parents=True, exist_ok=True)
+    directory = os.open(real.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        mode = stat.S_IMODE(real.stat().st_mode) if real.exists() else None
+        tmp = real.with_name(f".{real.name}.mh-{uuid.uuid4().hex}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(text.encode())
+                if mode is not None:
+                    os.fchmod(f.fileno(), mode)
+            if path.resolve() != real or read_config(path) != original:
+                raise ValueError(f"{path} 在安装期间已变，保留当前文件，请重跑")
+            if original is None:
+                os.link(tmp, real)   # 检查后才出现的文件也不会被覆盖
+            else:
+                os.replace(tmp, real)
+        finally:
+            tmp.unlink(missing_ok=True)
     finally:
-        tmp.unlink(missing_ok=True)
+        os.close(directory)
 
 
 def link(src, dst, apply, moved=()):
@@ -180,29 +209,37 @@ def has_hook(lists, scripts, command):
     return any(_current(h.get("command", ""), want, scripts) for hs in lists for h in hs)
 
 
-def repoint(lists, scripts, command):
+def repoint(groups, scripts, command):
     """钩子配置里同一个 mh 钩子的别处写法（别的检出、搬家前的位置、没加引号的路径、换掉的解释器）换成 command；
-    已经有现行写法的就删掉旧的。lists：若干组钩子（就地改）；scripts：脚本在仓库里的相对路径。返回改了几处。"""
+    条件和 handler 其余字段都相同才合并。分组事件传整个组，扁平事件用 [handlers]。返回改了几处。"""
     want = hook_script(command, scripts)
-    have, changed = has_hook(lists, scripts, command), 0
-    for hs in lists:
-        for h in list(hs):
-            command_ = h.get("command", "")
-            if _current(command_, want, scripts):
-                continue
-            got = hook_script(command_, scripts)
-            if not (got and got[2] == want[2] or _unquoted(command_, want)):
-                continue
-            if have:
-                hs.remove(h)
-            else:
-                h["command"], have = command, True
-            changed += 1
+    changed, seen = 0, []
+    for group in groups:
+        if isinstance(group, dict):
+            condition = {k: v for k, v in group.items() if k != "hooks"}
+            hs = group.get("hooks", [])
+        else:
+            condition, hs = {}, group
+        kept = []
+        for h in hs:
+            old = h.get("command", "")
+            got = hook_script(old, scripts)
+            if (got and got[2] == want[2]) or _unquoted(old, want):
+                normalized = dict(h, command=command)
+                if (condition, normalized) in seen:
+                    changed += 1
+                    continue
+                seen.append((condition, normalized))
+                if not _current(old, want, scripts):
+                    h = normalized
+                    changed += 1
+            kept.append(h)
+        hs[:] = kept
     return changed
 
 
 def relay():
-    """mh-relay（X10，design/synapse“常驻服务和 relay”）：工具根下 relay/mh-relay，`mh.deploy install server` 编好放在那；没有给 None。"""
+    """mh-relay（design/synapse“常驻服务和 relay”）：工具根下 relay/mh-relay，`mh.deploy install server` 编好放在那；没有给 None。"""
     from ...engram.store.instance import TOOLS
     p = TOOLS / "relay" / "mh-relay"
     return p if p.is_file() else None
@@ -226,7 +263,7 @@ HOST =(("<task-notification", "后台任务"), ("<command-", "命令"), ("<local
         # 10-26 埋点盘点时 5 段这样的任务贡献了 172 次“查不到的词”里的 75 次
         ("## Memory Writing Agent:", "宿主自动记忆任务"))
 # 宿主注入的轮次不做话题联想，但记下是哪类事件：任务完成、定时任务这些时刻，以后可能是函数提醒的触发点
-# （“exit 0 ⊬ 结果正确”这类；2026-10-10，见 tmp/live/交接-cognition重新定义-2026-10-10.md）
+# （“exit 0 ⊬ 结果正确”这类；2026-10-10）
 
 COMMAND = re.compile(r"^(/[\w:-]+(\s|$)|! )")   # 斜杠命令、! 开头的 shell 命令：是命令，不是说话
 TAG = re.compile(r"<(status|summary|command-name)>(.*?)</\1>", re.S)

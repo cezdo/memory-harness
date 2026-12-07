@@ -1,4 +1,4 @@
-"""Synapse 换库（E1a）的测试：新库上的 search / get / map、旧 J 和会话入口的重叠、足迹（use）与旧足迹的补录、手记推送、MCP。
+"""Synapse 换库的测试：新库上的 search / get / map、旧 J 和会话入口的重叠、足迹（use）与旧足迹的补录、手记推送、MCP。
 数据照 form 的测试造（假模型），旧系统导入的 J 手写一条。python3 -m unittest mh.synapse.pull.test
 """
 import json
@@ -411,7 +411,7 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         self.assertTrue(retrieve.finder("ds·")(retrieve.plain("例如「ds·Deepseek」")))
 
     def test_evoke_naming_shadow(self):
-        """命名演进的影子（D5，2026-11-08）：词典所属的工作区里，查词用了非全名就记进足迹，不改给看的文本；别的工作区不记。"""
+        """命名演进的影子（2026-11-08）：词典所属的工作区里，查词用了非全名就记进足迹，不改给看的文本；别的工作区不记。"""
         from pathlib import Path
         from ...engram.form import glossary
         repo = str(Path(pull.__file__).resolve().parents[3])
@@ -456,6 +456,36 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         self.assertIn(f"认知（relive 读全文）：C{top} 先问谁在用", e)
         self.assertEqual(inputs()["cognition"], [top])
         self.assertNotIn("认知（", pull.evoke(self.conn, ["第0件事"], session="t2", purpose="dev", cwd="/w"))   # 只认理
+
+    def test_cognition_sources_after_repack(self):
+        from unittest.mock import patch
+        from ...engram import cognize
+        layers = pull.layers(self.conn)
+        old = layers.stmts[layers.by_h["L1:T1:S1"]]
+
+        def cite(sid, name):
+            ref = cognize.pin(self.conn, "form_record", sid)
+            act = st.occurrence(self.conn, "act", st.main_operator(self.conn, "test"), cause="manual", outcome="ok")
+            cid = cognize.write(self.conn, act, "concrete", name, [{"text": name, "refs": [ref]}], [dict(ref, rel="part")])
+            self.conn.commit()
+            return f"C{cid}"
+
+        prior = cite(old["id"], "此前的事")
+        late = self._late(self.e[0])
+        pack = ft.PACK.format(a=self.e[0], b=self.e[1]).replace(f"来源：E{self.e[0]}", f"来源：E{self.e[0]}、E{late}", 1)
+        ind = "### 归纳1\n升级小结。\n来源：陈述1、陈述2\n转折：陈述2\n"
+        self._run(self._fakes([pack], [ft.LABEL], [], [ind]))
+        read = lambda h, **opts: pull.relive(self.conn, [h], **self.kw, **opts)
+        self.assertIn("← L1:T2:S1（旧版）", read(prior))
+        self.assertIn(old["text"], read("L1:T2:S1"))
+        self.assertEqual(json.loads(self._uses()[-1]["inputs"])["form_record"], [old["id"]])
+
+        layers = pull.layers(self.conn)
+        lower = layers.sat[(("dsh", "s1"), 3)]
+        self.assertIn("← L1:T2:S5（归纳前的一条）", read(cite(lower, "归纳前的事")))
+        with patch.object(st.instance, "PAUSE_SOURCES", {"dsh"}):
+            pull._CACHE.clear()
+            self.assertNotIn("L1:T2:S1", read(prior))
 
     def test_stmt_day(self):
         """v0.40：陈述的日期取它的 E 出自的轮次里最晚的那天；读视图里缓存。"""
@@ -593,7 +623,7 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         from unittest.mock import patch
         from ..push import pos, yorimichi
         from ..push import associate
-        associate.cached(self.conn, build=True)      # 在线只读缓存（N5）：先建好，免得这一轮“联想数据未就绪”
+        associate.cached(self.conn, build=True)      # 在线只读缓存：先建好，免得这一轮“联想数据未就绪”
         real = pos.tag
         pos.tag = lambda texts, timeout=5: [[("甲服务", "nz", 2, "SBV"), ("当时", "nt", 3, "ADV"), ("怎么", "r", 3, "ADV"),
                                              ("升级", "v", 0, "HED"), ("来着", "u", 4, "RAD")]]
@@ -638,7 +668,7 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         tag = lambda texts, timeout=5: [[("甲服务", "nz", 2, "SBV"), ("当时", "nt", 3, "ADV"), ("怎么", "r", 3, "ADV"),
                                          ("升级", "v", 0, "HED"), ("来着", "u", 4, "RAD")]]
         got = {}
-        associate.cached(self.conn, build=True)      # 在线只读缓存（N5）：先建好
+        associate.cached(self.conn, build=True)      # 在线只读缓存：先建好
         with patch.object(pos, "tag", tag), patch.object(associate, "DELIVER", {"专名", "强回想", "组合"}):
             for width, session in ((0, "p1"), (1, "p2")):
                 with patch.object(yorimichi, "state", return_value={"width": width}):
@@ -911,7 +941,7 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
         self.assertEqual((row["host"], row["session"], row["cwd"]), ("claude", "from-relay", "/w/relay"))
 
     def test_mcp_relay_hello(self):
-        """relay 报的那行（X10）：只留认人的几个变量；codex、agy 从 Claude 会话里起时，漏进来的 Claude 会话号不算。"""
+        """relay 报的那行：只留认人的几个变量；codex、agy 从 Claude 会话里起时，漏进来的 Claude 会话号不算。"""
         ctx = mcp._context({"env": {"CLAUDE_CODE_SESSION_ID": "outer", "MH_HOST": "codex", "PATH": "/x"}, "cwd": "/w", "ppid": 7})
         self.assertEqual(ctx, {"env": {"MH_HOST": "codex"}, "cwd": "/w", "ppid": 7})
         ctx = mcp._context({"env": {"CLAUDE_CODE_SESSION_ID": "s1"}})
@@ -929,6 +959,23 @@ class PullTest(ft.FormTest):              # 借 form 测试造数据的办法；
                            "arguments": {"words": ["X"], "session": "t", "cwd": "/t/x"}}})["result"]
             self.assertEqual(r["content"][0]["text"], mcp.UNPLUGGED_SAID)
             self.assertEqual(self.conn.execute("SELECT count(*) FROM use_detail").fetchone()[0], before)
+
+    def test_mcp_unplugged_launch_locks_connection_shared_does_not(self):
+        """astra 五审：名单目录里起的按会话连接，参数另给普通 cwd 也一律拒绝（shiori 不写）；dsh 共用的一个（--shared）
+        不按启动目录判，插件从名单里的检出起也照常给工具、按每次调用的 cwd 判。"""
+        from unittest.mock import patch
+        from ...engram.store import instance
+        from ...engram.observe import shiori
+        with patch.object(instance, "UNPLUGGED", ("/t/x",)), patch("os.getcwd", lambda: "/t/x/a"), \
+                patch.object(shiori, "record", side_effect=AssertionError("不该写")):
+            r = mcp.handle(self.conn, {"id": 1, "method": "tools/call", "params": {"name": "shiori",
+                           "arguments": {"why": "x", "session": "t", "cwd": "/w"}}})["result"]
+            self.assertEqual(r["content"][0]["text"], mcp.UNPLUGGED_SAID)
+            with patch.object(mcp, "SHARED", True):
+                self.assertTrue(mcp.handle(self.conn, {"id": 2, "method": "tools/list"})["result"]["tools"])
+                r = mcp.handle(self.conn, {"id": 3, "method": "tools/call", "params": {"name": "evoke",
+                               "arguments": {"words": ["X"], "session": "t", "cwd": "/t/x/b"}}})["result"]
+                self.assertEqual(r["content"][0]["text"], mcp.UNPLUGGED_SAID)
 
 
 for _name in [n for n in dir(ft.FormTest) if n.startswith("test_")]:

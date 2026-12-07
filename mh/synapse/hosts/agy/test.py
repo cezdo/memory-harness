@@ -191,7 +191,10 @@ class AgyHostTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
             (home / "hooks.json").write_text(json.dumps({"orca-status": {"Stop": [{"type": "command", "command": "echo 1"}]}}))
-            install(home)
+            from unittest import mock
+            from ... import hosts
+            with mock.patch.object(hosts, "relay", return_value=None):     # 本机装了 mh-relay 时 MCP 命令前面会加它
+                install(home)
             hooks = json.loads((home / "hooks.json").read_text())
             self.assertIn("orca-status", hooks)
             self.assertIn("memory-harness", hooks)

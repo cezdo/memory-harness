@@ -48,7 +48,7 @@ def source(ws):
     text = f.read_text()
     cfg = {"repo": None, "services": [], "check": None, "runbook": None, "runbook_auto": False,
            "notes": {}, "reflex": []}
-    if "## 反射" in text:                      # 反射条目（runbook I9）：推送时放近况最前，这里先摘出来，别混进目录说明
+    if "## 反射" in text:                      # 反射条目：推送时放近况最前，这里先摘出来，别混进目录说明
         head, _, rest = text.partition("## 反射")
         block, mark, tail = rest.partition("\n## ")
         cfg["reflex"] = [l for l in block.splitlines() if l.strip().startswith("- ")]
@@ -120,7 +120,7 @@ def _worktrees(repo):
     return out
 
 
-# 常驻进程实际一直用着的代码（X9 2026-11-26）：三个循环每一轮在子进程里跑、载入当时的代码，常驻的只是锁、叫醒、休眠那一层；
+# 常驻进程实际一直用着的代码（2026-11-26）：三个循环每一轮在子进程里跑、载入当时的代码，常驻的只是锁、叫醒、休眠那一层；
 # 没列的服务按整个 mh/ 算
 RESIDENT = {f"memory-harness-{n}": ("mh/rhythm/__init__.py", "mh/__main__.py", "mh/engram/store") for n in ("observe", "form", "tidy")}
 
@@ -163,7 +163,7 @@ REMOTE_TIMEOUT = 30
 
 
 def services(names, repo=None, clients=None, ssh=None):
-    """服务一节（X7 2026-11-26：服务机和客户端分开以后，listen、reply、show、tend 留在客户端，本机看是 not-found）：
+    """服务一节（2026-11-26：服务机和客户端分开以后，listen、reply、show、tend 留在客户端，本机看是 not-found）：
     本机装着的照 _services；本机没装的经 ssh 去 [deploy.clients] 各台看，那台装着的那几行前面标上机器名；哪台都没装的照旧报 not-found。
     取不回来的标一行，不静默。"""
     from ...rhythm import register
@@ -294,7 +294,7 @@ SHIORI_HEAD = "### 手边备忘（近 7 天夹的栞）"
 
 
 def _shiori(ws, conn=None):
-    """手边备忘（I7 shiori，2026-11-29 改为近 7 天 RAM 级工作集）：当前工作区近 7 天夹的 important 栞，已形成话题的带 L:T 句柄。"""
+    """手边备忘（shiori，2026-11-29 改为近 7 天 RAM 级工作集）：当前工作区近 7 天夹的 important 栞，已形成话题的带 L:T 句柄。"""
     try:
         from .. import library
         from ...engram.observe import shiori
@@ -336,7 +336,7 @@ def _recent(ws):
         return None
 
 
-def run_check(ws, home=None):
+def run_check(ws, home=None, *, failures=None):
     """跑手写部分里写的检查命令，结果存进数据目录 status/<工作区>.check（第一行是跑的时刻）；没写命令返回 False。"""
     cfg = source(ws)
     if not cfg or not cfg["check"] or not cfg["repo"]:
@@ -361,6 +361,8 @@ def run_check(ws, home=None):
     if (d / f"{ws}.check").exists():                    # 上一次的留一份，编现状时只推变了的
         (d / f"{ws}.check").replace(d / f"{ws}.check.prev")
     (d / f"{ws}.check").write_text(f"<!-- 编于 {datetime.now(timezone.utc).isoformat(timespec='seconds')} -->\n{text}\n")
+    if failures is not None and (problem := check_problem(text)):
+        failures.append(f"{ws}：{problem}")
     return True
 
 
@@ -397,6 +399,14 @@ def changed(body, prev):
     was = lambda k: before[k][len(k):].lstrip("：").strip()[:30]
     diff = [x + (f"（上次：{was(_key(x))}）" if _key(x) in before else "（新出现）")
             for x in lines if before.get(_key(x)) != x and not any(v in x for v in VOLATILE)]
+    current = {_key(x) for x in lines}
+    sparse = body.startswith("检查了 ") and old.startswith("检查了 ")   # mh check 省略零项；自定义命令不推断数字
+    for key, line in before.items():
+        if key not in current and not any(v in line for v in VOLATILE):
+            count = re.match(r"：\s*(\d+)", line[len(key):])
+            if count and int(count[1]):
+                value = "0" if sparse else "本次未列出"
+                diff.append(f"{key}：{value}（上次：{count[1]}）")
     return diff or [f"- 和上一次（{at:%m-%d %H:%M}）比没有变化"]
 
 
@@ -457,7 +467,7 @@ def read(ws, home=None, host=None, conn=None):
 
 def fallback(ws, conn=None):
     """没有手写 workspace-status/<工作区>.md（或还没编出 status/<工作区>.md）的工作区：
-    照常送达环境级反射（I9）和该工作区的手边备忘栞（I7），不再因缺手写近况源而丢失（2026-11-19）。"""
+    照常送达环境级反射和该工作区的手边备忘栞，不再因缺手写近况源而丢失（2026-11-19）。"""
     if not ws:
         return ""
     from .. import reflex
@@ -487,7 +497,7 @@ def workspaces():
     return sorted(p.stem for p in SOURCES.glob("*.md"))
 
 
-if __name__ == "__main__":       # python3 -m mh.synapse.push.status services <名字…>：服务机经 ssh 来问本机装着的服务（X7）
+if __name__ == "__main__":       # python3 -m mh.synapse.push.status services <名字…>：服务机经 ssh 来问本机装着的服务
     import json
     import sys
     if sys.argv[1:2] == ["services"]:

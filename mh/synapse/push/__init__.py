@@ -1,5 +1,5 @@
-"""push：手记推送（常态记忆）。重构 E1a（2026-10-19）起从旧的 mh/synapse/__init__.py 搬来常态记忆的编译和工作区判断，
-地图入口换成新库的话题线（见 entry），推送的足迹记成新库的 use。联想（associate.py）还在旧库上，见 runbook E1a。
+"""push：手记推送（常态记忆）。重构（2026-10-19）起从旧的 mh/synapse/__init__.py 搬来常态记忆的编译和工作区判断，
+地图入口换成新库的话题线（见 entry），推送的足迹记成新库的 use。联想（associate.py）还在旧库上。
 """
 import re
 from pathlib import Path
@@ -13,7 +13,7 @@ def workspace(path):
 
 
 def _core():
-    """内核的源文件：实例配置的 [resources].core（旧名 standing）；开发仓库是 design/engram/core.md（2026-11-13 从 design/synapse/ 搬来：正本归 Engram）；发行包读实例配置旁的
+    """内核的源文件：实例配置的 [resources].core（旧名 standing）；开发仓库是（2026-11-13 从 design/synapse/ 搬来：正本归 Engram）；发行包读实例配置旁的
     core.md，没有就读旧的 standing.md（2026-10-24 改名前的叫法）。"""
     from ...engram.store import instance
     configured = instance._D.get("resources", {})
@@ -29,7 +29,7 @@ STANDING = CORE          # 旧名：内核态（elevate）和测试还在用
 
 
 def _text(path):
-    """内核的文本（design/engram/core.md，2026-10-24 前叫常态记忆）：源文件就是推送版；以前编译留下的第一行指纹照样跳过。"""
+    """内核的文本（2026-10-24 前叫常态记忆）：源文件就是推送版；以前编译留下的第一行指纹照样跳过。"""
     lines = path.read_text().splitlines() if path.exists() else []
     return "\n".join(l for l in lines if not l.startswith(("<!--", ">"))).strip()     # 开头的引用说明是给维护的人看的，不推
 
@@ -78,7 +78,7 @@ def environment(host, start="", model="", now=None):
     return "## 环境\n\n" + " | ".join(bits)
 
 
-# ---- 新库上的手记推送（E1a）----
+# ---- 新库上的手记推送----
 
 TOOL = "mcp__mh__"       # 宿主给 MCP 工具起的名字：mcp__<服务名>__<工具名>（agy 是单下划线 mcp_mh_）
 

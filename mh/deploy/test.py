@@ -47,6 +47,33 @@ class Migrate(unittest.TestCase):
         return dict(home=home, data=data, config=config, roots=[home / ".claude/projects", home / ".codex/sessions"],
                     log=io.StringIO())
 
+    def test_missing_nested_original_stops_before_writing(self):
+        old = machine(self.root / "old")
+        bundle = self.root / "bundle"
+        migrate.export(bundle, **self.kw(*old))
+        (bundle / "home/.claude/projects/p/s.jsonl").unlink()
+        new = self.root / "new"
+        with self.assertRaisesRegex(SystemExit, "s.jsonl"):
+            migrate.import_(bundle, data=new / "data", home=new, config=new / "config", force=True, log=io.StringIO())
+        self.assertFalse(new.exists())
+
+    def test_custom_instance_moves_only_the_selected_file(self):
+        from unittest.mock import patch
+        from ..engram.store import instance
+        home, data, _ = machine(self.root / "old")
+        cfg = home / "sample.toml"
+        cfg.write_text('projects="/example/missing"')
+        (home / "unrelated.txt").write_text("fixture")
+        bundle = self.root / "bundle"
+        with patch.object(instance, "PATH", cfg):
+            m = migrate.export(bundle, home=home, data=data, roots=[], log=io.StringIO())
+        self.assertEqual(m["config"], ["instance.toml"])
+        self.assertEqual(dict(m["absolute_paths"])["projects"], "/example/missing")
+        new = self.root / "new"
+        with patch.object(instance, "PATH", new / "different.toml"):
+            migrate.import_(bundle, home=new, data=new / "data", log=io.StringIO())
+        self.assertEqual((new / "different.toml").read_bytes(), cfg.read_bytes())
+
     def test_classify(self):
         self.assertEqual(migrate.classify("engram.db"), "take")
         self.assertEqual(migrate.classify("engram.db-wal"), "stay")       # 快照里已含 WAL
@@ -280,7 +307,7 @@ class Install(unittest.TestCase):
         self.assertIn("pip 装 torch==", steps["工具 ltp"].detail)
 
     def test_relay(self):
-        """relay（X10）：没编、源码比二进制新都是“缺”；没有 cargo 要人装；编好且不旧算好。"""
+        """relay：没编、源码比二进制新都是“缺”；没有 cargo 要人装；编好且不旧算好。"""
         from unittest.mock import patch
         source = self.root / "crate"
         source.mkdir()
@@ -303,7 +330,7 @@ class Install(unittest.TestCase):
             self.assertEqual(self.install.relay_step(root, which=lambda t: None).state, self.install.HUMAN)
 
     def test_tunnel(self):
-        """隧道（X7）：按 [deploy.tunnel] 拼 ssh；没配就没有这一步。"""
+        """隧道：按 [deploy.tunnel] 拼 ssh；没配就没有这一步。"""
         from . import tunnel
         self.assertIsNone(tunnel.command({}))
         self.assertIsNone(self.install.tunnel_step(cfg={}))
@@ -365,10 +392,70 @@ class Install(unittest.TestCase):
             ins.main(["server", "--fresh", "--services", "--apply", "--no-verify"])
         self.assertEqual(events, ["data", "服务 fixture", "MCP 服务"])
 
+    def test_client_apply_reports_unfinished_steps(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+        from .__main__ import main
+        ins = self.install
+        args = ["install", "client", "--server", "test-host"]
+        applied = []
+        todo = ins.Step("宿主", ins.TODO, "fixture", lambda: applied.append(1))
+        manual = ins.Step("宿主", ins.HUMAN, "手动处理")
+        with patch.object(ins, "client_steps", side_effect=[[todo], [todo], [manual], [todo], []]), contextlib.redirect_stdout(io.StringIO()):
+            main(args)
+            self.assertEqual(applied, [])
+            with self.assertRaises(SystemExit) as failure:
+                main([*args, "--apply"])
+            self.assertEqual(failure.exception.code, 1)
+            main([*args, "--apply"])
+        self.assertEqual(applied, [1, 1])
+
+    def test_host_error_does_not_skip_other_steps_or_exit_successfully(self):
+        import contextlib
+        from unittest.mock import patch
+        from ..synapse.hosts import setup
+        ins = self.install
+        applied = []
+        def fail():
+            raise OSError("配置已变")
+        actions = [setup.Step("first", fail), setup.Step("second", lambda: applied.append(2))]
+        with (patch.object(setup, "HOSTS", ("codex",)), patch.object(setup, "present", return_value=True),
+              patch.object(setup, "plan", side_effect=[actions, []]),
+              patch.object(ins, "client_steps", side_effect=lambda server: ins.host_steps()),
+              contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as failure):
+            ins.main(["client", "--server", "test-host", "--apply"])
+        self.assertEqual(failure.exception.code, 1)
+        self.assertEqual(applied, [2])
+
     def test_test_modules(self):
         mods = self.install.test_modules()
         self.assertIn("mh.deploy.test", mods)
         self.assertIn("mh.rhythm.self.hosts.codex_test", mods)        # *_test.py 也认；挑公开包里也有的
+
+    def test_forward_step_preserves_custom_settings(self):
+        import subprocess
+        from unittest.mock import patch
+        from ..synapse.hosts import forward
+        path = self.root / "forward.toml"
+        original = 'ssh = "old" # note\nrepo = "alternate checkout"\npython = "/opt/other/python"\nrelay = "/opt/relay"\n'
+        path.write_text(original)
+        self.assertEqual(self.install.forward_step("old", path=path).state, self.install.OK)
+        with patch.object(self.install, "_run", return_value=subprocess.CompletedProcess([], 0, "True", "")) as call:
+            self.install.forward_step("new", path=path).do()
+        self.assertIn("cd 'alternate checkout' && /opt/other/python", call.call_args.args[0][-1])
+        self.assertEqual(path.read_text(), original.replace('"old"', '"new"'))
+        self.assertEqual(forward.config(path)["relay"], "/opt/relay")
+
+    def test_loaded_launch_agent_reloads_changed_definition(self):
+        from unittest.mock import patch
+        from ..rhythm import register
+        commands = []
+        with patch.object(register, "PLATFORM", "launchd"), patch.object(register, "diff", return_value="changed"), \
+             patch.object(register, "state", return_value="active"), patch.object(register, "apply", side_effect=lambda names: commands.append("apply")), \
+             patch.object(self.install, "_check", side_effect=lambda args: commands.append(args[1])):
+            self.install._start("memory-harness-push")
+        self.assertEqual(commands, ["bootout", "apply"])
 
     def test_forward_step(self):
         path = self.root / "forward.toml"
@@ -466,6 +553,66 @@ class Push(unittest.TestCase):
                 mod.main(["--help"])
             self.assertEqual(got.exception.code, mod.__doc__)
 
+    def test_skip_is_literal_for_rsync(self):
+        """跳过的路径按字面交给 rsync：目录名里有方括号、星号的会话照样不推（12-07 astra 二审）。"""
+        import subprocess
+        from . import push
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = Path(d) / ".dsh/sessions", Path(d) / "dst"
+            skip = ["p/[x]1", "p/a*b", "p/s]x", "p/b\\s", "p/q?z", "p/[m]\\n"]       # astra 三审：只有右方括号、反斜线的也要对上
+            keep = ["p/x1", "p/ab", "p/s\\]x", "p/bs", "p/qaz", "p/mn"]
+            for rel in skip + keep:
+                (src / rel).mkdir(parents=True, exist_ok=True)
+                (src / rel / "s.zstd").write_text("x")
+            cmd = push.commands("server", [src], home=Path(d), skip={src: skip})[1]
+            args = [a for a in cmd if a.startswith("--exclude=")]
+            subprocess.run(["rsync", "-a", *args, f"{src}/", f"{dst}/"], check=True)
+            got = sorted(str(p.parent.relative_to(dst)) for p in dst.rglob("*.zstd"))
+        self.assertEqual(got, sorted(keep))
+
+    def test_marked_sessions_excluded_anywhere(self):
+        """名单里的会话号整段不推，按名字认、不看原件在不在（astra 五审：只剩附属目录、AGY 孤立的会话库、扫描后才写的原件）。"""
+        import subprocess
+        from . import push
+        sid, dsh_id = "0000000a-0000-4000-8000-00000000000a", "web-[1]*b"
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = Path(d) / "src", Path(d) / "dst"
+            gone = [f"proj/{sid}/subagents/a.jsonl", f"conversations/{sid}.db", f"rollout-x-{sid}.jsonl",
+                    f"p/{dsh_id}/session.v4.jsonl.zstd"]
+            keep = ["proj/0000000b-0000-4000-8000-00000000000b.jsonl", "p/web-1b/session.v4.jsonl.zstd"]
+            for rel in gone + keep:
+                (src / rel).parent.mkdir(parents=True, exist_ok=True)
+                (src / rel).write_text("x")
+            cmd = push.commands("server", [src], home=Path(d), sessions=[sid, dsh_id])[1]
+            args = [a for a in cmd if a.startswith("--exclude=")]
+            subprocess.run(["rsync", "-a", *args, f"{src}/", f"{dst}/"], check=True)
+            got = sorted(str(p.relative_to(dst)) for p in dst.rglob("*") if p.is_file())
+        self.assertEqual(got, sorted(keep))
+
+    def test_unreadable_session_marks_stop_transfer(self):
+        from unittest.mock import patch
+        from . import push
+        from ..engram.observe import clean
+        with patch.object(push, "_skip", return_value={}), patch.object(clean, "marks", side_effect=PermissionError("fixture")), \
+                patch.object(push, "commands") as commands:
+            self.assertEqual(push.once("server", log=io.StringIO()), 1)
+            commands.assert_not_called()
+
+    def test_once_holds_when_unplugged_scan_fails(self):
+        """配了 [connect].unplugged 时判定出错：这一轮不推（全推会把不接 mh 的原文带过去）；没配照常全推。"""
+        from unittest.mock import patch
+        from . import push
+        from ..engram.observe import clean
+        from ..engram.store import instance
+        log = io.StringIO()
+        with patch.object(clean, "excludes", side_effect=RuntimeError("坏了")), \
+                patch.object(instance, "UNPLUGGED", ("/bench",)), \
+                patch.object(push, "commands", side_effect=AssertionError("不该推")):
+            self.assertEqual(push.once("server", log=log), 1)
+        self.assertIn("这一轮不推", log.getvalue())
+        with patch.object(clean, "excludes", side_effect=RuntimeError("坏了")), patch.object(instance, "UNPLUGGED", ()):
+            self.assertEqual(push._skip([], log), {})
+
     def test_commands_unreadable_db(self):
         from . import push
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as stage:
@@ -476,6 +623,22 @@ class Push(unittest.TestCase):
             cmds = push.commands("server", [home / "a/x.db"], home=home, stage=stage, client="c", log=log)
         self.assertIsNone(cmds[1])
         self.assertIn("拍快照不成", log.getvalue())
+
+
+class CleanTest(unittest.TestCase):
+    def test_client_clean_off_by_default(self):
+        """客户端推送顺带的空会话清理缺省关（用户 2026-12-03）。"""
+        from unittest.mock import patch
+        from . import push
+        from ..engram.observe import clean
+        from ..engram.store import instance
+        with patch.object(instance, "CLEAN_EMPTY", False), patch.object(clean, "clean_client") as c:
+            push.clean(log=io.StringIO())
+            c.assert_not_called()
+        with patch.object(instance, "CLEAN_EMPTY", True), patch.object(clean, "clean_client", return_value=[]) as c:
+            push.clean(log=io.StringIO())
+            c.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,7 @@ from datetime import datetime
 from pathlib import Path
 import shlex
 import shutil
-from .. import link, mcp_command, ours_server, parse, python, write
+from .. import link, mcp_command, ours_server, parse, python, read_json_config, write
 
 ROOT = Path(__file__).resolve().parents[4]
 PREFIX = f"env PYTHONPATH={shlex.quote(str(ROOT))} {shlex.quote(python())} -m mh.synapse.hosts.agy "
@@ -36,7 +36,7 @@ def configuration():
 
 
 def mcp_server():
-    # MH_HOST 写进 MCP 的环境：经 relay 连常驻服务时，服务不经过 hosts.agy 的 mcp 入口，靠它认宿主（X10）
+    # MH_HOST 写进 MCP 的环境：经 relay 连常驻服务时，服务不经过 hosts.agy 的 mcp 入口，靠它认宿主
     cmd = mcp_command([python(), "-m", "mh.synapse.hosts.agy", "mcp"])
     return {
         "command": cmd[0],
@@ -55,7 +55,7 @@ def install(home=Path.home() / ".gemini/config", skills=True):
         if old.exists():
             shutil.copy2(old, old.with_name(old.name + ".bak-synapse-" + stamp))
 
-    current = json.loads(hooks_path.read_text().strip() or "{}") if hooks_path.exists() else {}
+    original, current = read_json_config(hooks_path, allow_blank=True)
     group = current.setdefault(GROUP, {})
     for event, entries in configuration()[GROUP].items():
         if event in ("PreToolUse", "PostToolUse"):
@@ -68,15 +68,15 @@ def install(home=Path.home() / ".gemini/config", skills=True):
         else:
             keep = [h for h in group.get(event, []) if not ours(h.get("command", ""))]
             group[event] = keep + entries
-    write(hooks_path, json.dumps(current, ensure_ascii=False, indent=2) + "\n")
+    write(hooks_path, json.dumps(current, ensure_ascii=False, indent=2) + "\n", original=original)
 
-    mcp = json.loads(mcp_path.read_text().strip() or "{}") if mcp_path.exists() else {}
+    original, mcp = read_json_config(mcp_path, allow_blank=True)
     servers, new = mcp.setdefault("mcpServers", {}), mcp_server()
     old = servers.get("mh", {})
     if ours_server(old):      # 叫 mh 的是用户自己的 MCP 就不动
         # 用户在 mh 项里加的东西（停用开关、别的环境变量）保留
         servers["mh"] = {**old, **new, "env": {**old.get("env", {}), **new["env"]}}
-        write(mcp_path, json.dumps(mcp, ensure_ascii=False, indent=2) + "\n")
+        write(mcp_path, json.dumps(mcp, ensure_ascii=False, indent=2) + "\n", original=original)
 
     for name in SKILLS if skills else ():
         link(ROOT / "mh/skills" / name, home / "skills" / name, True)

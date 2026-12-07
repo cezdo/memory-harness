@@ -205,10 +205,16 @@ class Install(unittest.TestCase):
             self.assertEqual(install(home, apply=True), [])                  # 装过就不动
             # 旧 matcher 会就地更新
             agy_hooks["PreToolUse"][0]["matcher"] = "edit_file|write_file"
+            user_hook = {"type": "command", "command": "custom"}
+            agy_hooks["PreToolUse"][0]["hooks"].append(user_hook)
+            custom = dict(agy_hooks["PreToolUse"][0], matcher="my-edit", hooks=agy_hooks["PreToolUse"][0]["hooks"][:1])
+            agy_hooks["PreToolUse"].append(custom)
             (home / ".gemini/config/hooks.json").write_text(json.dumps({"memory-harness": agy_hooks}))
             self.assertTrue(install(home, apply=True))
             agy_hooks = json.loads((home / ".gemini/config/hooks.json").read_text())["memory-harness"]
             self.assertEqual(agy_hooks["PreToolUse"][0]["matcher"], want_matcher)
+            self.assertEqual(agy_hooks["PreToolUse"][1:], [
+                {"matcher": "edit_file|write_file", "hooks": [user_hook]}, custom])
             self.assertEqual(install(home, apply=True), [])
 
     def test_install_moves_old_paths(self):

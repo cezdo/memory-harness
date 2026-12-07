@@ -43,7 +43,7 @@ def home(base=None, root=store.SELF_ROOT):
         auth.symlink_to(Path.home() / ".codex/auth.json")
     # 只生成 self 自己的配置，不复制交互配置（通知、插件、全局说明等）。
     q = lambda s: json.dumps(str(s))
-    mcp = mcp_command([python(), "-m", "mh.synapse.hosts.codex", "mcp"])     # 装了 relay 就经常驻服务（X10），MH_HOST 让服务认宿主
+    mcp = mcp_command([python(), "-m", "mh.synapse.hosts.codex", "mcp"])     # 装了 relay 就经常驻服务，MH_HOST 让服务认宿主
     (h / "config.toml").write_text(
         'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
         'check_for_update_on_startup = false\n'

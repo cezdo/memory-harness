@@ -6,7 +6,6 @@
   tmp/、家目录下的文件不算。
 - 文件骨架：显式文本树与模块导览，读取快照 → 主会话申请 → form 采用；存在库的 act 里，各工作区的节点句柄分开。
 - 别的工作区：没有登记的先不用（nodes 返回 None）。
-实验：tmp/form-attach/skeleton.py（第八版）。
 """
 import hashlib
 import json

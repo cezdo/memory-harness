@@ -1,4 +1,4 @@
-"""远端调用（X2，2026-10-29）：只能在某台机器上跑的模型定义（精读的 DshWeb：bwrap 沙箱、PR_SET_PDEATHSIG，只有 Linux），
+"""远端调用（2026-10-29）：只能在某台机器上跑的模型定义（精读的 DshWeb：bwrap 沙箱、PR_SET_PDEATHSIG，只有 Linux），
 由那台机器上的服务代跑，别的机器经 HTTP 调它。接口和本地一样：给提示词，拿回 (文本, 调用信息)。
 
 - 服务端 `python3 -m mh engram serve`：只提供构造出来是 DshWeb 的定义（程序认，不另列名单）；听实例配置 [invoke].listen，
@@ -103,7 +103,7 @@ def handler(models, token, log=sys.stderr):
             self._send(200, {"ok": True, "text": text, "meta": meta})
 
         def _call(self):
-            """代跑（X7）：按对方记下的构造参数在这边构造 Codex / Claude，调同名的方法；登录凭据只在这边。"""
+            """代跑：按对方记下的构造参数在这边构造 Codex / Claude，调同名的方法；登录凭据只在这边。"""
             from . import Claude, Codex
             try:
                 d = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))

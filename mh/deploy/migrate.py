@@ -1,4 +1,4 @@
-"""数据迁移：旧服务端导出一个包，新服务端导入（design/deploy/设计.md“数据迁移”）。纯程序，不调用模型。
+"""数据迁移：旧服务端导出一个包，新服务端导入。纯程序，不调用模型。
 
     python3 -m mh.deploy migrate export <包目录> [--live]   # 旧端：循环停着才导（单写）；--live 只给试跑
     python3 -m mh.deploy migrate import <包目录> [--force]  # 新端：目标已有库或同名文件不同时停下；--force 先改名再放
@@ -10,6 +10,7 @@
 - manifest.json：清单（每项怎么分）、各表行数、导出时的提交、配置里的绝对路径。导入后按行数核对。
 """
 import fnmatch
+import hashlib
 import json
 import os
 import shutil
@@ -42,9 +43,10 @@ KEEP = {
     "tend": "tend", "show": "show",                                       # 照看、看板的状态与历史
     "self.json": "self", "self-runs": "self",                             # self 的状态与每次醒来
     "holds-unregistered.jsonl": "hold",                                  # 哪些本机进程没有登记占用；随写它的看守走
+    "unplugged-sessions.txt": "push",                                    # 客户端记下的不接 mh 的会话号；随推送走
 }
 REBUILD = (                               # 派生的缓存：新机器上自己算
-    "assoc-cache-*", "codex-models.json", "quota-*.json", "reply-system.md",
+    "assoc-cache-*", "codex-models.json", "quota-*.json", "reply-system.md", "client-empty*.json",
 )
 STAY = (                                  # 本机运行时：留在原机
     "*-home",                             # 观察者、self、unplug 的隔离 home（带着这台机器的登录）
@@ -172,12 +174,36 @@ def _copy(src, dst):
         shutil.copy2(src, dst, follow_symlinks=False)
 
 
+def _inventory(root, manifest):
+    """核对包里实际要复制的每一项，保留空目录与软链接本身。"""
+    entries = {}
+    def visit(path):
+        name = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            entries[name] = "link:" + os.readlink(path)
+        elif path.is_dir():
+            entries[name] = "dir"
+            for child in sorted(path.iterdir()):
+                visit(child)
+        elif path.is_file():
+            with path.open("rb") as f:
+                entries[name] = hashlib.file_digest(f, "sha256").hexdigest()
+        else:
+            raise SystemExit(f"迁移包文件缺失或类型不支持：{name}")
+    for folder, names in (("data", manifest["plan"]["take"]), ("home", manifest["originals"]), ("config", manifest["config"])):
+        for name in names:
+            visit(root / folder / name)
+    return entries
+
+
 def export(dest, *, data=None, home=None, config=None, roots=None, live=False, moving=LOOPS, log=sys.stdout):
     """导出到 dest（不存在或为空）。返回清单。"""
     from ..engram import store
     from ..engram.store import instance
     data, home = Path(data or store.HOME), Path(home or Path.home())
-    config = Path(config or instance.PATH.parent)
+    instance_file = Path(config) / "instance.toml" if config is not None else instance.PATH
+    dedicated = config is not None or instance_file == Path.home() / ".config/memory-harness/instance.toml"
+    config = instance_file.parent
     roots = source_roots(home, data) if roots is None else [Path(r) for r in roots]
     dest = Path(dest)
     if dest.exists() and any(dest.iterdir()):
@@ -204,11 +230,15 @@ def export(dest, *, data=None, home=None, config=None, roots=None, live=False, m
             _copy(r, dest / "home" / rel)
             originals.append(str(rel))
     configs = []
-    if config.is_dir():
+    if dedicated and config.is_dir():
         for f in sorted(config.iterdir()):
-            if f.is_file() and ".bak" not in f.name and f.name != "forward.toml":   # forward.toml 是客户端的，不随服务端走
+            if f.is_file() and ".bak" not in f.name and f.name != "forward.toml":
                 _copy(f, dest / "config" / f.name)
                 configs.append(f.name)
+    elif instance_file.is_file():
+        (dest / "config").mkdir()
+        shutil.copy2(instance_file, dest / "config/instance.toml")
+        configs.append("instance.toml")
     db = dest / "data" / "engram.db"
     manifest = {
         "version": VERSION, "at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -216,9 +246,10 @@ def export(dest, *, data=None, home=None, config=None, roots=None, live=False, m
         "moving": list(moving),
         "commit": _commit(Path(__file__).resolve().parents[2]),
         "plan": {k: v for k, v in p.items() if k}, "originals": originals, "config": configs,
-        "absolute_paths": absolute_paths(config / "instance.toml"),
+        "absolute_paths": absolute_paths(instance_file),
         "counts": counts(db) if db.exists() else {},
     }
+    manifest["inventory"] = _inventory(dest, manifest)
     (dest / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
     return manifest
 
@@ -264,7 +295,8 @@ def import_(src, *, data=None, home=None, config=None, force=False, log=sys.stdo
     from ..engram import store
     from ..engram.store import instance
     data, home = Path(data or store.HOME), Path(home or Path.home())
-    config = Path(config or instance.PATH.parent)
+    instance_file = Path(config) / "instance.toml" if config is not None else instance.PATH
+    config = instance_file.parent
     src = Path(src)
     manifest = json.loads((src / "manifest.json").read_text())
     if manifest.get("version") != VERSION:
@@ -273,8 +305,19 @@ def import_(src, *, data=None, home=None, config=None, force=False, log=sys.stdo
         raise SystemExit("这台机器的循环在跑，先停掉再导入")
     pairs = [(src / "data" / n, data / n) for n in manifest["plan"]["take"]]
     pairs += [(src / "home" / r, home / r) for r in manifest["originals"]]
-    pairs += [(src / "config" / n, config / n) for n in manifest["config"]]
-    copies = [item for s, d in pairs if os.path.lexists(s)
+    pairs += [(src / "config" / n, instance_file if n == "instance.toml" else config / n) for n in manifest["config"]]
+    for source, _ in pairs:
+        if not os.path.lexists(source):
+            raise SystemExit(f"迁移包缺少清单中的文件：{source.relative_to(src)}")
+    if "inventory" in manifest:
+        have = _inventory(src, manifest)
+        want = manifest["inventory"]
+        if have != want:
+            diff = sorted(k for k in have.keys() | want.keys() if have.get(k) != want.get(k))
+            raise SystemExit("迁移包文件与清单不符：" + "、".join(diff[:8]))
+    elif manifest["originals"]:
+        print("旧迁移包没有逐文件清单，仅能核对列出的原文目录和库行数", file=log)
+    copies = [item for s, d in pairs
               for item in _import_copies(s, d, replace=s.name == "engram.db")]
     clash = [d for _, d, conflict in copies if conflict]
     if clash and not force:

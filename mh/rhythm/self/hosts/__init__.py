@@ -10,6 +10,7 @@
 - actions(logs) → [("write", 路径) | ("run", 命令)]：这次会话（含子代理）自己做的，给核查用
 """
 from . import claude, codex, dsh
+from ....engram.store import instance
 
 HOSTS = {m.NAME: m for m in (claude, codex, dsh)}
-DEFAULT = "claude"
+DEFAULT = instance.SELF_HOST if instance.SELF_HOST in HOSTS else "codex"     # 缺省 codex（2026-12-03 起；之前 claude），实例配置 [self].host 可改

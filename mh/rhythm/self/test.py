@@ -16,6 +16,20 @@ from .hosts.codex_test import CodexTest
 
 
 class SelfTest(unittest.TestCase):
+    def test_default_host(self):
+        """便签不写 host 时缺省 codex（2026-12-03，之前 claude）；实例配置 [self].host 可改，不认识的不用。"""
+        import os, sys
+        code = "from mh.rhythm.self import hosts; print(hosts.DEFAULT)"
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "instance.toml"
+            run = lambda: subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                                         env={**os.environ, "MH_INSTANCE": str(cfg)}, cwd=REPO).stdout.strip()
+            self.assertEqual(run(), "codex")
+            cfg.write_text('[self]\nhost = "claude"\n')
+            self.assertEqual(run(), "claude")
+            cfg.write_text('[self]\nhost = "nope"\n')
+            self.assertEqual(run(), "codex")
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

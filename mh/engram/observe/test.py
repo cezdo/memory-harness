@@ -6,6 +6,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
@@ -82,7 +83,7 @@ def waiting(conn):
 
 
 def assert_live(test, conn):
-    """活性（J3，2026-10-27）：每个待观测的轮（会话都当作已告一段落）都有办法前进——在 ready 排出的预览窗口里，
+    """活性（2026-10-27）：每个待观测的轮（会话都当作已告一段落）都有办法前进——在 ready 排出的预览窗口里，
     或在 to_read 排出的某一组里。没有的就是永远待观测，form 的门槛会一直被它钉住（10-27 的漏分组）。"""
     far = datetime(2099, 1, 1, tzinfo=timezone.utc)
     pending = {p["turn"] for p in observe.progress(conn, now=far) if p["state"] in observe.TO_OBSERVE}
@@ -121,10 +122,18 @@ class FakeModel:
 
 class ObserveTest(unittest.TestCase):
     def setUp(self):
+        from unittest.mock import patch
+        from ..store import instance
+        from ...synapse.hosts import forward
         self.dir = Path(tempfile.mkdtemp())
         self.conn = st.connect(self.dir / "engram.db")
         self.file = self.dir / "s.jsonl"
         self.file.write_text("x")
+        # 不随本机实例配置变：缺省没配 [connect].unplugged、客户端名单为空；要的测试自己设
+        for p in (patch.object(instance, "UNPLUGGED", ()), patch.object(forward, "MARKS", self.dir / "marks.txt"),
+                  patch.object(st, "HOME", self.dir / "data")):          # 清理记录、判定缓存不落进真实数据目录（12-07 六审）
+            p.start()
+            self.addCleanup(p.stop)
 
     def _collect(self, turns, closed_last=True, sid="s1", started="2026-01-01T00:00:00Z"):
         sess = Session("dsh", sid, str(self.file), started=started, cwd="/w")
@@ -422,7 +431,7 @@ class ObserveTest(unittest.TestCase):
         files, parsed = {}, {}
         def add(sid, turns, kind="user"):
             f = self.dir / f"{sid}.jsonl"
-            f.write_text("x")
+            f.write_text("{}")
             files[sid] = f
             sess = Session("codex", sid, str(f), kind=kind, started="2026-01-01T00:00:00Z", cwd="/w")
             parsed[str(f)] = (sess, turns)
@@ -439,7 +448,7 @@ class ObserveTest(unittest.TestCase):
         files["toolonly"].write_text('{"payload": {"type": "message", "role": "assistant", "content": []}}')
         add("zipped", [])                                                         # codex 后来压成了 .zst，库里记的是压缩前的路径
         subprocess.run(["zstd", "-q", "--rm", str(files["zipped"])], check=True)
-        fake = type("M", (), {"parse": staticmethod(lambda path: parsed.get(str(path), (None, [])))})
+        fake = type("M", (), {"parse": staticmethod(lambda path: parsed.get(str(path), parsed.get(str(path.with_suffix("")), (None, []))))})
         now = max(f.stat().st_mtime for f in self.dir.glob("*.jsonl*")) + clean.AGE + 1
         record = self.dir / "cleaned.jsonl"
         with patch.dict(clean.SOURCES, {"codex": fake}):
@@ -447,16 +456,16 @@ class ObserveTest(unittest.TestCase):
             got = clean.clean(self.conn, apply=True, now=now, record=record)
         self.assertEqual(sorted(s for _, s, _ in got), ["asked", "command", "empty", "open", "pending", "toolonly", "zipped"])
         self.assertEqual(sorted(f.name for f in self.dir.glob("*.jsonl")), ["cleaned.jsonl", "goal.jsonl", "s.jsonl", "sub.jsonl"])
-        self.assertEqual(len(record.read_text().splitlines()), 7)
+        self.assertEqual([json.loads(line)["status"] for line in record.read_text().splitlines()], ["planned", "deleted"] * 7)
         self.assertFalse(list(self.dir.glob("*.zst")))
         self.assertTrue(clean.pushed("/home/u/x", ("/home/u",)) and clean.pushed("/home/u", ("/home/u",)))
         self.assertFalse(clean.pushed("/home/u.old", ("/home/u",)) or clean.pushed("/w", ("/home/u",)))
-        self.assertEqual(clean.candidates(self.conn, homes=("/w",)), [])     # 客户端推来的镜像不删：删了推送又补回来（X7 11-27）
+        self.assertEqual(clean.candidates(self.conn, homes=("/w",)), [])     # 客户端推来的镜像不删：删了推送又补回来（11-27）
         # 客户端那边（11-27：反过来，本机判、本机删）：空主会话推送时跳过，过了 AGE 再删；没变的文件不再解析
         client = self.dir / "client"
         client.mkdir()
         for n in ("e1", "e2", "talked", "sub"):
-            (client / f"{n}.jsonl").write_text("x")
+            (client / f"{n}.jsonl").write_text("{}")
         sess = lambda sid, kind="user": Session("codex", sid, str(client / f"{sid}.jsonl"), kind=kind)
         local = {str(client / "e1.jsonl"): (sess("e1"), []), str(client / "e2.jsonl"): (sess("e2"), []),
                  str(client / "talked.jsonl"): (sess("talked"), [Turn("帮我看看", "好", closed=True)]),
@@ -475,6 +484,315 @@ class ObserveTest(unittest.TestCase):
             got = clean.clean_client([client], apply=True, now=t0 + clean.AGE + 1, record=record, cache=cache)
         self.assertEqual(sorted(s for _, s, _ in got), ["e1", "e2"])
         self.assertEqual(sorted(f.name for f in client.iterdir()), ["sub.jsonl", "talked.jsonl"])
+
+    def test_empty_cleanup_preserves_raw_reply_and_unlogged_files(self):
+        from . import clean
+        f = self.dir / "source.jsonl"
+        for block in ({"type": "output_text", "text": "答"}, {"text": "答", "type": "output_text"}):
+            f.write_text(json.dumps({"payload": {"role": "assistant", "content": [block]}}))
+            self.assertTrue(clean.answered("codex", f))
+        with self.assertRaises(OSError):
+            clean._remove([f], "codex", "s", self.dir)
+        self.assertTrue(f.is_file())
+
+    def test_push_holds_dsh_directory_with_only_unknown_version(self):
+        from unittest.mock import patch
+        from . import clean
+        from .sources import dsh
+        from ..store import instance
+        folder = self.dir / "sessions/project/session-1"
+        folder.mkdir(parents=True)
+        (folder / "session.v5.jsonl.zstd").write_bytes(b"unreadable")
+        root = self.dir / "sessions"
+        with patch.object(dsh, "ROOT", root), patch.object(dsh, "SELF_ROOT", self.dir / "none"), patch.object(instance, "UNPLUGGED", ("/private",)):
+            self.assertEqual(clean.excludes([root], self.dir / "cache")[root], ["project/session-1"])
+            self.assertFalse(list(dsh.files()))
+
+    def test_clean_skips_unplugged(self):
+        """不接 mh 的目录（[connect].unplugged）里的空会话不判空、不删，服务机、客户端一样（用户 2026-12-03）。"""
+        from unittest.mock import patch
+        from . import clean
+        from ..store import instance
+        f = self.dir / "bench.jsonl"
+        f.write_text("{}")
+        sess = Session("codex", "bench", str(f), started="2026-01-01T00:00:00Z", cwd="/bench/a")
+        collect.run(self.conn, sources=("codex",), force=True, log=io.StringIO(), modules={"codex": FakeSource(f, sess, [])})
+        fake = type("M", (), {"files": staticmethod(lambda: [f]), "parse": staticmethod(lambda path: (sess, []))})
+        none = type("N", (), {"files": staticmethod(list)})
+        now = f.stat().st_mtime + clean.AGE + 1
+        with patch.dict(clean.SOURCES, {"codex": fake, "claude": none, "dsh": none}):
+            self.assertEqual([s for _, s, _ in clean.clean(self.conn, now=now)], ["bench"])
+            self.assertEqual(clean.excludes([self.dir], self.dir / "c1.json"), {self.dir: ["bench.jsonl"]})
+            with patch.object(instance, "unplugged", lambda cwd: cwd.startswith("/bench")):
+                self.assertEqual(clean.clean(self.conn, apply=True, now=now), [])
+                self.assertEqual(clean.clean_client([self.dir], apply=True, now=now, cache=self.dir / "c2.json"), [])
+        self.assertTrue(f.exists())
+
+    def test_push_skips_unplugged(self):
+        """不接 mh 的目录里的会话推送时整段跳过：有回答的、子代理、AGY 的对话目录和库都不到服务机，也不删（12-07）。"""
+        from unittest.mock import patch
+        from . import clean
+        from ..store import instance
+        root = self.dir / "codex"
+        root.mkdir()
+        talk, sub, other = (root / f"{n}.jsonl" for n in ("talk", "sub", "other"))
+        for f in (talk, sub, other):
+            f.write_text("x")
+        said = [Turn("帮我看看", "好", closed=True)]
+        local = {str(talk): (Session("codex", "talk", str(talk), cwd="/bench/a"), said),
+                 str(sub): (Session("codex", "sub", str(sub), kind="subagent", cwd="/bench/a/b"), []),
+                 str(other): (Session("codex", "other", str(other), cwd="/w"), said)}
+        cx = type("M", (), {"files": staticmethod(lambda: [Path(k) for k in local]),
+                            "parse": staticmethod(lambda path: local[str(path)])})
+        agy_root = self.dir / "agy"
+        brain, convs = agy_root / "brain", agy_root / "conversations"
+        logs = {}
+        for cid, cwd in (("c1", "/bench/x"), ("c2", "/w")):
+            log = brain / cid / ".system_generated/logs/transcript_full.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_text("x")
+            convs.mkdir(exist_ok=True)
+            (convs / f"{cid}.db").write_text("x")
+            logs[str(log)] = (Session("agy", cid, str(log), cwd=cwd), said)
+        ag = type("A", (), {"files": staticmethod(lambda: [Path(k) for k in logs]),
+                            "parse": staticmethod(lambda path: logs[str(path)])})
+        none = type("N", (), {"files": staticmethod(list)})
+        roots = [root, brain, convs, agy_root / "conversation_summaries.db"]
+        now = time.time() + clean.AGE + 60
+        with patch.dict(clean.SOURCES, {"codex": cx, "claude": none, "dsh": none, "agy": ag}), \
+                patch.object(clean.codex, "copies", cx.files), \
+                patch.object(instance, "unplugged", lambda cwd: cwd.startswith("/bench")):
+            got = clean.excludes(roots, self.dir / "c.json")
+            self.assertCountEqual(got[root], ["talk.jsonl", "sub.jsonl"])
+            self.assertEqual(got[brain], ["c1"])
+            self.assertEqual(got[convs], ["c1.db"])
+            self.assertEqual(got[roots[-1]], [])                                   # 共用的摘要库照推
+            self.assertEqual(clean.local_empties(roots, self.dir / "c.json"), [])  # 走缓存，不当空会话
+            self.assertEqual(clean.clean_client(roots, apply=True, now=now, cache=self.dir / "c.json"), [])
+            self.assertEqual(clean.excludes(roots, self.dir / "no" / "c.json")[root], got[root])    # 缓存写不进去，这一轮照样跳过
+        self.assertTrue(talk.exists() and sub.exists() and (brain / "c1").is_dir())
+        # 名单改了：同一份缓存作废，按新名单重判
+        with patch.dict(clean.SOURCES, {"codex": cx, "claude": none, "dsh": none, "agy": ag}), \
+                patch.object(clean.codex, "copies", cx.files), \
+                patch.object(instance, "UNPLUGGED", ("/other",)), patch.object(instance, "unplugged", lambda cwd: False):
+            got = clean.excludes(roots, self.dir / "c.json")
+        self.assertEqual(got[root], [])
+        self.assertEqual(got[brain], [])
+
+    def test_push_verdict_cache_follows_rules_and_metadata(self):
+        """同一份缓存、原件不动：家目录映射变了、AGY 只改元数据的 cwd，判定都跟着变；坏缓存重建（12-07 astra 三审）。"""
+        from unittest.mock import patch
+        from . import clean
+        from ..store import instance
+        brain = self.dir / "brain"
+        f = brain / "a/.system_generated/logs/transcript_full.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text("x")
+        meta = {"cwd": "/w"}
+        ag = type("A", (), {"files": staticmethod(lambda: [f]),
+                            "parse": staticmethod(lambda path: (Session("agy", "a", str(path), cwd=meta["cwd"]),
+                                                                [Turn("问", "答", closed=True)])),
+                            "signature": staticmethod(lambda path: meta["cwd"])})
+        none = type("N", (), {"files": staticmethod(list)})
+        cache = self.dir / "c.json"
+        hit = lambda cwd: cwd.startswith("/bench")
+        with patch.dict(clean.SOURCES, {"codex": none, "claude": none, "dsh": none, "agy": ag}), \
+                patch.object(clean.codex, "copies", none.files), patch.object(instance, "unplugged", hit):
+            self.assertEqual(clean.excludes([brain], cache)[brain], [])
+            meta["cwd"] = "/bench/x"                                     # transcript 不动，只改元数据
+            got = clean.excludes([brain], cache)[brain]
+            self.assertEqual(got, ["a"])
+            with patch.object(instance, "unplugged", lambda cwd: False), \
+                    patch.object(instance, "CLIENT_HOMES", ("/clients/other",)):          # 映射变了：整份重判
+                self.assertEqual(clean.excludes([brain], cache)[brain], [])
+            cache.write_text("[]")                                                     # 坏缓存（合法 JSON 但不是表）
+            self.assertEqual(clean.excludes([brain], cache)[brain], got)
+            self.assertIsInstance(json.loads(cache.read_text()), dict)
+
+    def test_push_by_marked_session_and_holds_unknown(self):
+        """出口判（12-07）：客户端名单里的会话号整段不推、不删，不必解析原件；配了名单却认不出目录的扣下、不删
+        （astra 四审：开头元数据没有 cwd 的空会话曾被删掉）；AGY 子代理目录跟着父会话走；同路径换了文件重新判。"""
+        from unittest.mock import patch
+        from . import clean
+        from ..store import instance
+        from ...synapse.hosts import forward
+        root = self.dir / "codex"
+        root.mkdir()
+        ids = {n: f"0000000{i}-0000-4000-8000-00000000000{i}" for i, n in enumerate(("marked", "nocwd", "broken", "plain"))}
+        files = {n: root / f"rollout-2026-12-07T00-00-00-{u}.jsonl" for n, u in ids.items()}
+        for f in files.values():
+            f.write_text("x")
+        sess = lambda n, cwd: (Session("codex", ids[n], str(files[n]), cwd=cwd), [Turn("在吗", "", closed=False)])
+        parsed = {str(files["marked"]): sess("marked", "/w"), str(files["nocwd"]): sess("nocwd", ""),
+                  str(files["plain"]): sess("plain", "/w")}
+
+        def parse(path):
+            if str(path) == str(files["broken"]):
+                raise ValueError("坏了")
+            return parsed[str(path)]
+        cx = type("M", (), {"files": staticmethod(lambda: list(files.values())), "parse": staticmethod(parse)})
+        none = type("N", (), {"files": staticmethod(list)})
+        forward.mark(ids["marked"], "/bench")
+        now = time.time() + clean.AGE + 60
+        with patch.dict(clean.SOURCES, {"codex": cx, "claude": none, "dsh": none, "agy": none}), \
+                patch.object(clean.codex, "copies", cx.files), patch.object(clean, "answered", lambda *a: False):
+            with patch.object(instance, "UNPLUGGED", ("/bench",)):
+                got = clean.excludes([root], self.dir / "c.json")[root]
+                self.assertCountEqual(got, [files[n].name for n in ("marked", "nocwd", "broken", "plain")])
+                self.assertCountEqual(clean.HELD, [files["nocwd"], files["broken"]])
+                done = clean.clean_client([root], apply=True, now=now, cache=self.dir / "c.json")
+                self.assertEqual([s for _, s, _ in done], [ids["plain"]])                 # 只删认得清的空会话
+            self.assertTrue(all(files[n].exists() for n in ("marked", "nocwd", "broken")))
+            # 没配名单：认不出目录的照旧（照推、按空会话判），原名单不再生效，空会话仍不推
+            got = clean.excludes([root], self.dir / "c2.json")[root]
+            self.assertIn(files["marked"].name, got)
+            self.assertNotIn(files["broken"].name, got)
+            # 同路径换了文件（大小、修改时间照旧）：重新判
+            plain2 = files["nocwd"]
+            st_ = plain2.stat()
+            plain2.unlink()
+            plain2.write_text("y")
+            os.utime(plain2, ns=(st_.st_atime_ns, st_.st_mtime_ns))
+            parsed[str(plain2)] = sess("nocwd", "/bench/z")
+            with patch.object(instance, "UNPLUGGED", ("/bench",)), \
+                    patch.object(instance, "unplugged", lambda cwd: (cwd or "").startswith("/bench")):
+                clean.excludes([root], self.dir / "c3.json")
+                verdicts = {f: v for _, v, f in clean.local_verdicts([root], self.dir / "c3.json")}
+            self.assertEqual(verdicts[plain2], clean.UNPLUGGED)
+        # AGY：子代理登记目录跟着父会话
+        brain = self.dir / "agy/brain"
+        log = brain / "p1/.system_generated/logs/transcript.jsonl"
+        log.parent.mkdir(parents=True)
+        log.write_text("x")
+        (self.dir / "agy/conversations/subagents/p1").mkdir(parents=True)
+        self.assertIn(self.dir / "agy/conversations/subagents/p1", clean.target("agy", str(log)))
+
+    def test_marked_by_full_session_id_and_cwd_must_be_text(self):
+        """astra 五审：dsh 的会话号是整个目录名（带前缀），名单按完整号也认；原件的 cwd 不是字符串（数组、对象）当没有，
+        配了名单就扣下、不删。"""
+        from unittest.mock import patch
+        from . import clean
+        from ..store import instance
+        self.assertTrue(clean.marked("/s/project/web-0a1b/session.v4.jsonl.zstd", {"web-0a1b"}))
+        self.assertTrue(clean.marked("/c/0000-x.jsonl", {"0000-x"}))
+        self.assertFalse(clean.marked("/s/project/web-0a1bc/session.v4.jsonl.zstd", {"web-0a1b"}))
+        root = self.dir / "codex"
+        root.mkdir()
+        f = root / "rollout-2026-12-07T00-00-00-00000009-0000-4000-8000-000000000009.jsonl"
+        f.write_text("x")
+        def guessed():                       # AGY 从工具调用的路径猜的目录：推送判归属不认
+            s_ = Session("codex", "s9", str(f), cwd="/w")
+            s_.cwd_guessed = True
+            return s_
+        for cwd in (["/bench/a"], {"p": "/bench/a"}, None):
+            cx = type("M", (), {"files": staticmethod(lambda: [f]),
+                                "parse": staticmethod(lambda path, cwd=cwd: (
+                                    Session("codex", "s9", str(f), cwd=cwd) if cwd is not None else guessed(),
+                                    [Turn("在吗", "", closed=False)]))})
+            none = type("N", (), {"files": staticmethod(list)})
+            with patch.dict(clean.SOURCES, {"codex": cx, "claude": none, "dsh": none, "agy": none}), \
+                    patch.object(clean.codex, "copies", cx.files), patch.object(clean, "answered", lambda *a: False), \
+                    patch.object(instance, "UNPLUGGED", ("/bench",)):
+                self.assertEqual([v for _, v, _ in clean.local_verdicts([root], self.dir / "c.json")], [clean.HOLD])
+                self.assertEqual(clean.clean_client([root], apply=True, now=time.time() + clean.AGE + 60,
+                                                    cache=self.dir / "c.json"), [])
+            self.assertTrue(f.exists())
+
+    def test_push_skips_dsh_dir_if_any_version_unplugged(self):
+        """dsh 一个会话目录里有几个版本：推送时只要有一个版本在不接 mh 的目录里，整个目录不推（12-07 astra 二审）。"""
+        from unittest.mock import patch
+        from . import clean
+        from .sources import dsh
+        from ..store import instance
+        root = self.dir / "sessions"
+        folder = root / "project" / "s1"
+        folder.mkdir(parents=True)
+        answer = {"type": "assistant/message", "data": {"message": {"content": [{"type": "text", "text": "好"}]}}}
+        for v, cwd in ((3, "/w"), (4, "/bench/a")):
+            raw = "\n".join(json.dumps(e) for e in ({"type": "session", "id": "s1", "createdAt": 1, "cwd": cwd}, answer)).encode()
+            (folder / f"session.v{v}.jsonl.zstd").write_bytes(subprocess.check_output(["zstd", "-qc"], input=raw))
+        with patch.object(clean, "HOSTS", ("dsh",)), patch.object(clean, "PUSHED", ("dsh",)), \
+                patch.object(dsh, "ROOT", root), patch.object(dsh, "SELF_ROOT", self.dir / "none"), \
+                patch.object(instance, "unplugged", lambda cwd: (cwd or "").startswith("/bench")):
+            self.assertEqual(clean.excludes([root], self.dir / "c.json")[root], ["project/s1"])
+            self.assertEqual(clean.local_empties([root], self.dir / "c.json"), [])
+            (folder / "session.v3.jsonl.zstd").write_bytes(b"broken zstd")              # 别的版本坏了：命中的仍扣住整目录
+            self.assertEqual(clean.excludes([root], self.dir / "c2.json")[root], ["project/s1"])
+            (folder / "session.v3.jsonl.zstd").unlink()
+            (folder / "session.v5.jsonl.zstd").write_bytes(b"x")                       # 认不出的版本号也一样
+            self.assertEqual(clean.excludes([root], self.dir / "c3.json")[root], ["project/s1"])
+            self.assertEqual(clean.clean_client([root], apply=True, now=time.time() + clean.AGE + 60,
+                                                cache=self.dir / "c3.json"), [])
+        self.assertTrue((folder / "session.v4.jsonl.zstd").exists())
+
+    def test_dsh_cleanup_verifies_all_versions_on_client_and_server(self):
+        from unittest.mock import patch
+        from . import clean
+        from .sources import dsh
+
+        root = self.dir / "sessions"
+        folder = root / "project" / "session-01"
+        folder.mkdir(parents=True)
+        old, new = (folder / f"session.v{v}.jsonl.zstd" for v in (3, 4))
+        header = {"type": "session", "id": "session-01", "createdAt": 1, "cwd": "/w"}
+        answer = {"type": "assistant/message", "data": {"message": {"content": [{"type": "text", "text": "已有答复"}]}}}
+        def write(path, *events):
+            raw = "\n".join(json.dumps(e) for e in (header, *events)).encode()
+            path.write_bytes(subprocess.check_output(["zstd", "-qc"], input=raw))
+
+        write(new)
+        session, turns = dsh.parse(new)
+        collect.save(self.conn, collect.collector(self.conn), session, turns)
+        cache, audit = self.dir / "empty.json", self.dir / "cleaned.jsonl"
+        now = time.time() + clean.AGE + 600
+        def kept():
+            self.assertFalse(clean.excludes([root], cache)[root])
+            self.assertFalse(clean.clean(self.conn, apply=True, now=now, record=audit))
+            self.assertFalse(clean.clean_client([root], apply=True, now=now, record=audit, cache=cache))
+            self.assertTrue(old.exists() and new.exists())
+
+        with patch.object(clean, "HOSTS", ("dsh",)), patch.object(dsh, "ROOT", root), patch.object(dsh, "SELF_ROOT", self.dir / "none"):
+            # 旧缓存认定 v4 空；v4 不动，单独增加/改写 v3 仍要重新判。
+            cache.write_text(json.dumps({str(new): [new.stat().st_mtime, new.stat().st_size, session.session]}))
+            write(old, answer)
+            kept()
+            write(old)
+            self.assertEqual(clean.excludes([root], cache)[root], ["project/session-01"])
+            write(old, answer)
+            kept()
+            old.write_bytes(b"broken zstd")
+            kept()
+            damaged = json.dumps(header).encode() + b'\n{"type":"assistant/message"'
+            old.write_bytes(subprocess.check_output(["zstd", "-qc"], input=damaged))
+            kept()
+            write(old, {"type": "subagent/descriptor", "data": {}})
+            kept()
+            old.write_bytes(subprocess.check_output(["zstd", "-qc"], input=json.dumps(dict(header, parentSession="parent")).encode()))
+            kept()
+            write(old)
+            newer = folder / "session.v5.jsonl.zstd"
+            write(newer)
+            kept()
+            newer.unlink()
+            base = folder / "session.jsonl.zstd"
+            inspect = clean._empty_file
+            def create_copy(source, path):
+                if not base.exists():
+                    write(base, answer)
+                return inspect(source, path)
+            with patch.object(clean, "_empty_file", side_effect=create_copy):
+                self.assertIsNone(clean.check("dsh", new, now, clean.AGE))
+            base.unlink()
+            self.assertEqual(clean.clean_client([root], now=now, cache=cache), [("dsh", "session-01", [str(folder)])])
+            cached_empties = clean.local_empties([root], cache)
+            write(old, answer)
+            with patch.object(clean, "local_empties", return_value=cached_empties):
+                self.assertFalse(clean.clean_client([root], apply=True, now=now, record=audit, cache=cache))
+            self.assertTrue(old.exists())
+            write(old)
+            self.assertEqual(clean.clean_client([root], apply=True, now=now, record=audit, cache=cache),
+                             [("dsh", "session-01", [str(folder)])])
+            self.assertFalse(folder.exists())
 
     def test_collect_codex_compressed_rollout(self):
         from unittest.mock import patch
@@ -564,6 +882,40 @@ class ObserveTest(unittest.TestCase):
                           modules={"codex": FakeSource(f, sess, [Turn("做", "做完了", closed=True)])})
         self.assertEqual((got["codex"]["files"], got["codex"]["turns"]), (1, 0))
         self.assertEqual(self.conn.execute("SELECT count(*) FROM session_detail").fetchone()[0], 0)
+
+    def test_codex_distinguishes_progress_abort_and_legacy_final(self):
+        from .sources import codex
+        def msg(role, text, phase=None):
+            block = {"type": "input_text" if role == "user" else "output_text", "text": text}
+            return {"type": "response_item", "payload": {"type": "message", "role": role, "content": [block],
+                                                         **({"phase": phase} if phase else {})}}
+        def event(kind, tid):
+            return {"type": "event_msg", "payload": {"type": kind, "turn_id": tid}}
+        rows = [
+            event("task_started", "a"), msg("user", "正常旧格式"), msg("assistant", "旧进度"), msg("assistant", "旧回答"),
+            event("task_complete", "a"),
+            event("task_started", "b"), msg("user", "只有进度"), msg("assistant", "做到一半", "commentary"), event("turn_aborted", "b"),
+            event("task_started", "c"), msg("user", "旧格式中断"), msg("assistant", "旧格式的半途输出"), event("turn_aborted", "c"),
+            event("task_complete", "c"),
+            event("task_started", "d"), msg("user", "新的一轮"), msg("assistant", "兼容旧回答"), event("turn_aborted", "c"),
+            event("task_complete", "d"),
+            event("task_started", "e"), msg("user", "已答"), msg("assistant", "进度", "commentary"),
+            msg("assistant", "最终答复", "final_answer"), event("task_complete", "e"),
+            event("task_started", "f"), msg("user", "正常收尾但没回答"), msg("assistant", "仍是进度", "commentary"),
+            event("task_complete", "f"),
+            event("task_started", "g"), msg("user", "末轮中止"), msg("assistant", "末轮进度", "commentary"), event("turn_aborted", "g"),
+        ]
+        path = self.dir / "rollout.jsonl"
+        path.write_text("\n".join(json.dumps(r) for r in rows))
+        session, turns = codex.parse(path)
+        self.assertEqual([(t.assistant, t.commentary, t.ending) for t in turns],
+                         [("旧回答", ["旧进度"], ""), ("", ["做到一半"], "aborted"),
+                          ("", ["旧格式的半途输出"], "aborted"), ("兼容旧回答", [], ""), ("最终答复", ["进度"], ""),
+                          ("", ["仍是进度"], ""), ("", ["末轮进度"], "aborted")])
+        self.assertTrue(all(t.closed for t in turns))
+        collect.save(self.conn, collect.collector(self.conn), session, turns)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM turn_text WHERE assistant=''").fetchone()[0], 4)
+        self.assertEqual(list(states(self.conn).values()).count("no_answer"), 4)
 
     def test_codex_goal(self):
         """codex 的 goal 模式（2026-11-06）：用户的话是 thread_goal_updated 里的目标，包在 <codex_internal_context source="goal"> 里的
@@ -794,14 +1146,14 @@ class ObserveTest(unittest.TestCase):
         from . import shiori
         log = self.dir / "shiori.jsonl"
         t = datetime(2026, 11, 29, 10, tzinfo=timezone.utc)
-        session = Session("agy", "mixed", str(self.dir / "missing.jsonl"), started=t.isoformat(), cwd=str(self.dir))
+        session = Session("agy", "mixed", str(self.dir / "missing.jsonl"), started=t.isoformat(), cwd="/w/shiori")
         turns = [Turn(text, "好", closed=True, started=(t + timedelta(hours=i)).isoformat(), tools=["mcp_mh_shiori"])
                  for i, text in enumerate(("旧栞", "独处", "备忘"))]
         collect.save(self.conn, collect.collector(self.conn), session, turns)
         for i, kind in enumerate(("wonder", "important"), 1):
-            shiori.record(f"新栞{i}", kind, session="mixed", host="agy", cwd=str(self.dir), log=log,
+            shiori.record(f"新栞{i}", kind, session="mixed", host="agy", cwd=session.cwd, log=log,
                           now=t + timedelta(hours=i, minutes=2))
-        recent = shiori.recent(self.conn, st.workspace(str(self.dir)), log=log, now=t + timedelta(hours=3))
+        recent = shiori.recent(self.conn, st.workspace(session.cwd), log=log, now=t + timedelta(hours=3))
         self.assertEqual([r["why"] for r in recent], ["旧栞", "新栞2"])
         self.assertEqual([r["why"] for r in shiori.wonders(conn=self.conn, log=log)], ["新栞1"])
 
@@ -904,6 +1256,39 @@ class ObserveTest(unittest.TestCase):
                                  "JOIN act_io io ON io.occurrence=a.occurrence ORDER BY o.id").fetchall()
         return [{**dict(r), "input": st.zunpack(r["input"])} for r in rows]
 
+    def test_quota_stops_dispatch_and_leaves_reads_pending(self):
+        self._collect([Turn(f"问题{i}", "答", closed=True) for i in range(6)])
+        plan = "\n".join(f"### 第 {i} 轮\n读法：粗读\n" for i in range(1, 7))
+        quota = RuntimeError("You've hit your usage limit")
+        models = self._fakes([plan], rough=[quota] * 6)
+        log = io.StringIO()
+        self.assertEqual(observe.run(self.conn, workers=2, models=models, log=log), (3, 2))
+        self.assertEqual(len(models["rough"].prompts), 2)
+        self.assertEqual(len(observe.to_read(self.conn)), 6)
+
+        self.assertEqual(observe.run(self.conn, workers=2, models=models, log=log, retrying=True), (1, 1))
+        self.assertEqual(len(self._acts()), 4)    # 预览、首批两次、重试一次
+        models["rough"] = FakeModel(["无"] * 6)
+        self.assertEqual(observe.run(self.conn, workers=2, models=models, log=log, retrying=True), (6, 0))
+        self.assertEqual(waiting(self.conn), [])
+        self.assertEqual(sum(a["outcome"] == "ok" and a["step"] == "rough" for a in self._acts()), 6)
+
+    def test_read_preparation_error_keeps_inflight_result(self):
+        from unittest.mock import patch
+        self._collect([Turn("甲", "答", closed=True), Turn("乙", "答", closed=True)])
+        models = self._fakes(["### 第 1 轮\n读法：粗读\n### 第 2 轮\n读法：粗读"], rough=["无", "无"])
+        prepare = observe.build_read
+
+        def missing(conn, group, step, model):
+            if group["from"] == 2:
+                raise OSError("原件暂时不可读")
+            return prepare(conn, group, step, model)
+
+        with patch.object(observe, "build_read", missing), self.assertRaisesRegex(OSError, "原件暂时不可读"):
+            observe.run(self.conn, workers=2, models=models, log=io.StringIO())
+        self.assertEqual([group["from"] for _, group, _ in observe.to_read(self.conn)], [2])
+        self.assertEqual(observe.run(self.conn, models=models, log=io.StringIO()), (1, 0))
+
     def test_peak_held(self):
         """模型在高峰里（wait() 给了时刻）：那几组不调用、不记 act，留到谷价再读；粗读照常。"""
         self._collect([Turn("先做一版看看", "好的", closed=True), Turn("结果呢", "结果在 /home/someone/x/report.md 里", closed=True),
@@ -926,22 +1311,24 @@ class ObserveTest(unittest.TestCase):
         fakes = self._fakes([PLAN], [READ], [TimeoutError("超时"), "### 事件1\n我跑完了。\n来源：3:A1"])
         observe.run(self.conn, workers=1, models=fakes, log=io.StringIO())
         acts = self._acts()
-        self.assertEqual([(a["step"], a["outcome"]) for a in acts], [("preview", "ok"), ("deep", "ok"), ("rough", "timeout")])
-        self.assertEqual(json.loads(acts[0]["cost"])["tokens"], {"input": 5, "output": 6, "cache_read": 0, "cache_write": 0})   # claude -p 的 usage
+        preview_act, *reads = acts
+        self.assertEqual((preview_act["step"], preview_act["outcome"]), ("preview", "ok"))
+        self.assertCountEqual([(a["step"], a["outcome"]) for a in reads], [("deep", "ok"), ("rough", "timeout")])
+        by_step = {a["step"]: a for a in reads}
+        deep, rough = by_step["deep"], by_step["rough"]
+        self.assertEqual(json.loads(preview_act["cost"])["tokens"], {"input": 5, "output": 6, "cache_read": 0, "cache_write": 0})   # claude -p 的 usage
         for a in acts:
             import hashlib
             ex = json.loads(a["meta"])["expression"]
             self.assertEqual(ex["text_hash"], hashlib.sha256(a["input"].encode()).hexdigest())
             self.assertEqual(ex["user_name"], U)
             self.assertIn("## 表达规范", a["input"])
-        segs = json.loads(acts[0]["meta"])["reads"]
+        segs = json.loads(preview_act["meta"])["reads"]
         self.assertEqual([(x["from"], x["to"], x["how"]) for x in segs], [(1, 2, "精读"), (3, 3, "粗读"), (4, 4, "不读")])
-        deep = acts[1]
         self.assertNotIn(deep_rough_read.COUNT_LINE.strip(), deep["input"])  # 字数命令那句跟着模型走：直接调 API 的没有（11-28 起）
         self.assertEqual(deep_rough_read.tools("deep", "deepseek-api-deep"), "\n")
         self.assertEqual(deep_rough_read.tools("deep", "terra-codex-deep"), deep_rough_read.TOOLS["rough"])   # codex 两步都说不要用工具
         self.assertEqual(deep_rough_read.tools("deep", "deepseek-oc-web-deep"), deep_rough_read.COUNT_LINE)   # dsh web 有
-        rough = acts[2]
         self.assertIn("这几轮写 1–3 条", rough["input"])                      # 条数范围由程序填：用户 1 条 + 我 1 段（2026-10-19）
         self.assertNotIn("{amount}", rough["input"])
         self.assertNotIn("/home/someone", deep["input"])                       # 路径打码后才给观察者
@@ -954,7 +1341,7 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(observe.ready(self.conn, observe.operator(self.conn)[0]), [])
         observe.run(self.conn, workers=1, models=fakes, log=io.StringIO())
         last = self._acts()[-1]
-        self.assertEqual((last["step"], last["outcome"], last["predecessor"]), ("rough", "ok", acts[2]["id"]))
+        self.assertEqual((last["step"], last["outcome"], last["predecessor"]), ("rough", "ok", rough["id"]))
         self.assertEqual(observe.to_read(self.conn), [])
         self.assertEqual(len(fakes["preview"].outputs), 0)
 
@@ -972,7 +1359,7 @@ class ObserveTest(unittest.TestCase):
         rows = [Turn(f"第{i}", "答", closed=True, started="2026-10-17T11:00:00Z") for i in range(80)]
         self._collect(rows, sid="long")                                    # 轮数不设上限：80 轮整段一次
         self.assertEqual([len(w) for w, _ in observe.ready(self.conn, op, session="long", now=later)], [80])
-        ctx = observe.ready_context(self.conn)                             # 按完整的键查、共用一份全库部分（X9）：和按前缀的一样
+        ctx = observe.ready_context(self.conn)                             # 按完整的键查、共用一份全库部分：和按前缀的一样
         self.assertEqual(observe.ready(self.conn, op, now=later, ctx=ctx, key=("dsh", "long")),
                          observe.ready(self.conn, op, session="long", now=later))
         self.assertEqual(observe.ready(self.conn, op, now=later, ctx=ctx, key=("dsh", "没有")), [])
@@ -991,7 +1378,7 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual(observe.ready(self.conn, observe.operator(self.conn)[0]), [])
 
     def test_fast(self):
-        """快道（runbook I7，2026-10-25 上线，11-06 撤）：没告一段落的会话不再读；库里已有的快道读照样接住：之后照常预览，
+        """快道（2026-10-25 上线，11-06 撤）：没告一段落的会话不再读；库里已有的快道读照样接住：之后照常预览，
         判粗读的不再读、快道 E 是终稿，判精读的读完后快道 E 退场，判不读的收回。"""
         from unittest.mock import patch
         t0 = datetime(2026, 10, 17, 10, 0, tzinfo=timezone.utc)
@@ -1012,7 +1399,7 @@ class ObserveTest(unittest.TestCase):
             with patch.object(observe, "_act", lambda conn, op_id, step, window, *a, **k: real(conn, op_id, step, {**window, "fast": True}, *a, **k)):
                 observe.store_read(self.conn, op, None, group, "rough", tables, mask, text, out, {}, None, {})
         self.assertEqual(len(observe.frame(self.conn)["events"]), 3)
-        whole = observe.frame(self.conn)["events"]                                                         # 逐条版、按 id 取，和全库那份一致（X9）
+        whole = observe.frame(self.conn)["events"]                                                         # 逐条版、按 id 取，和全库那份一致
         self.assertEqual(list(observe.iter_frame(self.conn)), whole)
         self.assertEqual(observe.frame(self.conn, ids=[whole[2]["id"], whole[0]["id"]])["events"], [whole[0], whole[2]])
         self.assertEqual(observe.frame(self.conn, ids=[])["events"], [])
@@ -1033,23 +1420,49 @@ class ObserveTest(unittest.TestCase):
 
     def test_preview_pool(self):
         """预览按给的先后用池里的模型（2026-10-20）：前一个环境错误就换下一个，同一窗口接着预览；各是一个 Operator。"""
-        self._collect([Turn("一", "答", closed=True), Turn("二", "答", closed=True)])
-        sol = FakeModel([RuntimeError("You've hit your usage limit")])
-        sonnet = FakeModel(["### 第 1–2 轮\n类型：闲聊\n读法：不读\n"])
-        saved = dict(observe.MODELS)
+        for i in range(3):
+            self._collect([Turn(f"问题{i}", "答", closed=True)], sid=f"s{i}")
+        skip = "### 第 1 轮\n类型：闲聊\n读法：不读\n"
+        sol = FakeModel([skip, RuntimeError("You've hit your usage limit")])
+        sonnet = FakeModel([skip, skip])
+        saved, pool = dict(observe.MODELS), dict(observe.POOL)
         observe.MODELS.update(sol62=lambda: sol, sonnet=lambda: sonnet)
+        observe.POOL["preview"] = ("sol62", "sonnet")
         try:
             log = io.StringIO()
-            done, env = observe.run(self.conn, workers=1, models={"deep": FakeModel([]), "rough": FakeModel([])}, log=log,
-                                    order=["sol62", "sonnet"])
+            done, env = observe.run(self.conn, preview_workers=1, models={"deep": FakeModel([]), "rough": FakeModel([])},
+                                    log=log, order=["sol62", "sonnet"])
             ops = observe.pool_ops(self.conn)
         finally:
             observe.MODELS.clear()
             observe.MODELS.update(saved)
+            observe.POOL.update(pool)
         self.assertEqual(env, 0)
         self.assertIn("换 sonnet", log.getvalue())
         acts = [(x["outcome"], x["operator"]) for x in self._acts() if x["step"] == "preview"]
-        self.assertEqual(acts, [("env_error", ops["sol62"]), ("ok", ops["sonnet"])])
+        self.assertEqual(acts, [("ok", ops["sol62"]), ("env_error", ops["sol62"]), ("ok", ops["sonnet"]), ("ok", ops["sonnet"])])
+        self.assertEqual(waiting(self.conn), [])
+
+    def test_manual_preview_counts_its_own_failures_outside_pool(self):
+        from unittest.mock import patch
+        self._collect([Turn("合成问题", "答", closed=True)])
+        failures = [RuntimeError("无效输出")] * observe.MAX_FAILURES
+        model = FakeModel([*failures, RuntimeError("quota")])
+        with patch.dict(observe.POOL, preview=("sonnet",)), patch.dict(observe.MODELS, sol62=lambda: model):
+            result = observe.run(self.conn, workers=1, preview_workers=1, log=io.StringIO())
+        self.assertEqual(result, (observe.MAX_FAILURES, 0))
+        self.assertEqual(len(model.prompts), observe.MAX_FAILURES)
+
+    def test_preview_pool_default(self):
+        """预览池缺省只有 Codex（2026-12-03）：实例配置 [observe].preview_pool 才加 Sonnet，不认识的名字不用。"""
+        code = "from mh.engram import observe; print(observe.POOL['preview'])"
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "instance.toml"
+            run = lambda: subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                                         env={**os.environ, "MH_INSTANCE": str(cfg)}, cwd=Path(__file__).parents[3]).stdout.strip()
+            self.assertEqual(run(), "('sol62',)")
+            cfg.write_text('[observe]\npreview_pool = ["sol62", "sonnet", "nope"]\n')
+            self.assertEqual(run(), "('sol62', 'sonnet')")
 
     def test_operator_window(self):
         """IDLE 决定预览看哪些轮，计入预览的 Operator：改了就是新的 Operator。"""
@@ -1264,7 +1677,7 @@ class ObserveTest(unittest.TestCase):
         self.assertEqual([k for _, _, k in observe.reobserve_requests(self.conn)], [{("dsh", "a")}, {("dsh", "b")}])
 
     def test_correct(self):
-        """纠正（C1b，2026-10-21）：点名申请按 E 出生的窗口重新观察，只回应申请：改正的取代旧 E，不成立的记下，漏了的补上；
+        """纠正（2026-10-21）：点名申请按 E 出生的窗口重新观察，只回应申请：改正的取代旧 E，不成立的记下，漏了的补上；
         没被点名的 E 照旧交出；form 读过的旧 E 给 form 写修订提示；做完的不再做。"""
         self._collect([Turn("先做一版看看", "好的", closed=True), Turn("结果呢", "结果在报告里", closed=True)])
         fakes = self._fakes(["### 第 1–2 轮\n类型：讨论\n读法：粗读\n"], [],
@@ -1402,6 +1815,21 @@ class ObserveTest(unittest.TestCase):
         self._collect([Turn("一", "答", closed=True), Turn("二", "答", closed=True), Turn("/no-observe", "", closed=True)])
         self.assertEqual(observe.to_read(self.conn), [])
 
+    def test_select_skips_hidden(self):
+        """带视角筛不碰关着观察、不接 mh 的会话（2026-12-03：之前只挡暂停的来源，原话和 E 照样交给筛的模型）。"""
+        from unittest import mock
+        from . import select
+        from ..store import instance
+        self._collect([Turn("一", "答", closed=True)])
+        fakes = self._fakes(["### 第 1 轮\n读法：精读\n"], deep=[f"### 事件1\n{U}说一。\n来源：1:U1"])
+        observe.run(self.conn, workers=1, models=fakes, log=io.StringIO())
+        with mock.patch.object(instance, "VIEWS", {"dsh": "mh 发展史"}):
+            self.assertEqual(list(select.todo(self.conn)), [("dsh", "s1")])
+            with mock.patch.object(instance, "UNPLUGGED", ("/w",)), mock.patch.object(instance, "unplugged", lambda cwd: cwd == "/w"):
+                self.assertEqual(select.todo(self.conn, paused=True), {})
+            self._collect([Turn("一", "答", closed=True), Turn("/no-observe", "", closed=True)])
+            self.assertEqual(select.todo(self.conn, paused=True), {})
+
     def test_interface(self):
         """对外接口：每一轮的决定、还会产出 E 的轮次、交给 form 的 E。"""
         self._collect([Turn("一", "答", closed=True), Turn("二", "答", closed=True), Turn("三", "答", closed=True),
@@ -1496,7 +1924,7 @@ class ObserveTest(unittest.TestCase):
         with mock.patch("mh.engram.observe.written_files.touches", lambda src, f, cwd=None: ["/proj/a.py"]), \
                 mock.patch.object(st, "project_workspace", lambda p: "my-proj" if p == "/proj/a.py" else ""):
             self.assertNotIn(("dsh", "h-proj"), observe.unwatched(self.conn))
-        read, asked = [], []                  # 热路径（案例 11-19：逐段查把开场手记拖到 10 秒）：挂线映射一次查完，只问的会话才读原始记录
+        read, asked = [], []                  # 热路径（2026-11-19：逐段查把开场手记拖到 10 秒）：挂线映射一次查完，只问的会话才读原始记录
         with mock.patch.object(observe, "_touches_project", lambda src, f, cwd: read.append(src) or False), \
                 mock.patch.object(st, "attached_workspaces", lambda conn: asked.append(1) or {}):
             self.assertEqual(observe.unwatched(self.conn, sessions={("dsh", "h-idle")}), {("dsh", "h-idle")})

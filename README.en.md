@@ -44,7 +44,7 @@ Memory is formed by replaying sessions from the earliest, each step seeing only 
 
 ### Reading with different depths
 
-Not every conversation deserves a word-by-word read. observe previews first, then decides on a precise read, a rough read, or none, spending model quota where it matters. rhythm drives the observe, form and tidy loops on wall-clock time and picks models by remaining quota.
+Not every conversation deserves a word-by-word read. observe previews first, then decides on a precise read, a rough read, or none, spending model quota where it matters. rhythm drives the observe, form and tidy loops on wall-clock time and, when a quota query is set up, reorders preview models by remaining quota.
 
 ### Strict inside, human outside
 
@@ -60,7 +60,7 @@ The further in, the stricter and more mechanical: the program locates citations,
 
 ### The notebook brings back the flyleaf and recent progress
 
-Each time a session connects, it receives a notebook: the flyleaf (`core.md`, also called the core), recall tool instructions, recent status and the current environment, in that order. Recent status lists recently paused sessions with topic handles to help resume work. With core-editing hooks enabled, the core is normally read-only; the user can authorize edits for one turn with `/mhcore` (`$mhcore` in Codex), and changes are appended to a kernel log. See [the usage guide](design/global/usage.en.md#core-and-session-start-context) for installation and host support.
+Each new session receives a notebook when it connects (whether a resumed one gets it again depends on the host): the flyleaf (`core.md`, also called the core), recall tool instructions, recent status and the current environment, in that order. Recent status lists recently paused sessions with topic handles to help resume work. With core-editing hooks enabled, the core is normally read-only; the user can authorize edits for one turn with `/mhcore` (`$mhcore` in Codex), and changes are appended to a kernel log. See [the usage guide](design/global/usage.en.md#core-and-session-start-context) for installation and host support.
 
 ### A supplement to the host's own memory
 
@@ -87,7 +87,7 @@ They plug into hosts as MCP tools and also work from the command line: `mh evoke
 
 ## Status
 
-Under active development; runs on Linux and macOS, mainly for Chinese-language conversations and local use.
+Under active development; runs on Linux and Apple silicon macOS (Intel Macs are not supported), mainly for Chinese-language conversations and local use.
 
 - **Working**: collection, observation, session records and topic lines, notebook delivery, MCP recall, traces and feedback, integrity checks.
 - **In progress**: automatic cognition from session records and topic lines, Atlas map rebuilding and unified scheduling. Per-turn association is delivered according to the yorimichi width (0–3) the assistant records, and users can turn it off per session.
@@ -96,7 +96,7 @@ The bundled Claude Code, Codex, dsh and AGY adapters work out of the box. To sup
 
 ## Getting started
 
-You need Linux or macOS, Python 3.11 or later (Homebrew `python@3.12` on macOS) and a logged-in [Codex CLI](https://github.com/openai/codex), which observation and formation use by default. Reading dsh logs or compressed Codex history requires the `zstd` command. No package installation is needed: clone and run; host hooks point at this checkout.
+You need Linux or Apple silicon macOS, Python 3.11 or later (Homebrew `python@3.12` on macOS) and a logged-in [Codex CLI](https://github.com/openai/codex), which observation and formation use by default. Reading dsh logs or compressed Codex history requires the `zstd` command. No package installation is needed: clone and run; host hooks point at this checkout.
 
 ```sh
 git clone <repository-url> ~/memory-harness

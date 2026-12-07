@@ -52,6 +52,11 @@ class PureTest(unittest.TestCase):
         self.assertEqual(split("嗯\n\n好的\n那就这样吧\n明天见"), ["嗯 好的", "那就这样吧", "明天见"])
         self.assertEqual(clean("咋啦<\\/|final|>"), "咋啦")
         self.assertEqual(clean("好<|end|>"), "好")
+        # 12-01 群聊发出去的原样：行尾的垃圾词元剥掉，句中提到的照留
+        self.assertEqual(clean("40个？你这是后背开罐头展览了彩票论坛"), "40个？你这是后背开罐头展览了")
+        self.assertEqual(clean("草，他刚才还说替你爱我呢，原来是这样天天好彩"), "草，他刚才还说替你爱我呢，原来是这样")
+        self.assertEqual(clean("哈哈（ 福彩）\n明天见 狗万"), "哈哈\n明天见")
+        self.assertEqual(clean("草，这个彩票论坛是我胡乱蹦出来的（"), "草，这个彩票论坛是我胡乱蹦出来的（")
 
     def test_short_and_picks(self):
         self.assertEqual(short("测试昵称一二三❀"), "测试昵称")

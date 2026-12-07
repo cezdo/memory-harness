@@ -16,13 +16,14 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
 
-const ENV_KEYS: [&str; 6] = [
+const ENV_KEYS: [&str; 7] = [
     "MH_HOST",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_THREAD_ID",
     "MH_HOST_PID",
     "MH_DEVICE",
     "MH_CLIENT_HOME",
+    "MH_MCP_SHARED",
 ];
 
 fn socket_path() -> PathBuf {
@@ -55,7 +56,9 @@ fn hello(hook: Option<&str>) -> String {
         .iter()
         .filter_map(|k| env::var(k).ok().filter(|v| !v.is_empty()).map(|v| format!("{}:{}", quote(k), quote(&v))))
         .collect();
-    let cwd = env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let cwd = env::var("MH_CLIENT_CWD").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| {
+        env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+    });
     let head = match hook {
         Some(action) => format!("\"mode\":\"hook\",\"action\":{},", quote(action)),
         None => String::new(),

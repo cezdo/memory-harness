@@ -1,11 +1,11 @@
 """从 design/global/词典.md 的词头读出“同一个东西的几种叫法”（2026-10-18：词典该发挥作用，名字用全名，简写只当别名）。纯程序。
 
 词头的写法见词典“怎么维护”：“/”只连同一个东西的叫法，全名在前；并列的不同东西用“、”；“；”分开相关但不同的东西；
-括号里只放说明，整段去掉；反引号里的内容整体算一个名字。实验：tmp/form-attach/glossary.py。
+括号里只放说明，整段去掉；反引号里的内容整体算一个名字。
 - entries()：[{"full": 全名, "names": [这一个东西的全部叫法], "head": 词头}]
 - used(text)：这段文字里用到了哪些词条（叫法逐字出现；ASCII 的叫法前后不能是字母数字；单个汉字的叫法不算）
 - aliases(word)：这个词所在那一个东西的全部叫法（全名在前）；另补本实例已确认的个人称呼候选；通用角色词不并入个人组
-- fuller(terms)：查词里哪些是某个东西的非全名（旧名、别名、简写），全名是什么（命名演进的影子，runbook D5）
+- fuller(terms)：查词里哪些是某个东西的非全名（旧名、别名、简写），全名是什么（命名演进的影子）
 - home()：这份词典属于哪个工作区
 """
 import re
@@ -84,7 +84,7 @@ def aliases(word, path=PATH):
 
 
 def home(path=PATH):
-    """这份词典属于哪个工作区：开发目录里的是这个仓库的；按工作区配置的或工作区目录下的返回那个工作区（runbook D6，2026-11-19）。"""
+    """这份词典属于哪个工作区：开发目录里的是这个仓库的；按工作区配置的或工作区目录下的返回那个工作区（2026-11-19）。"""
     p = Path(path)
     if p == _REPO / "design/global/词典.md":
         return workspace(str(_REPO))
@@ -95,7 +95,7 @@ def home(path=PATH):
 
 
 def path_for(ws=None):
-    """这个工作区的词典路径（runbook D6，2026-11-19）：先查实例配置的 [resources.glossaries] / [workspace.glossaries]；
+    """这个工作区的词典路径（2026-11-19）：先查实例配置的 [resources.glossaries] / [workspace.glossaries]；
     再看 mh 本仓的 PATH；再在工作区目录（WORKSPACE_DIRS、PROJECTS/<ws>、~/<ws>）下找现成的词典文件。找不到返回 None。"""
     if not ws:
         return PATH
@@ -127,7 +127,7 @@ def for_workspace(ws=None):
 
 def fuller(terms, path=PATH):
     """查词里用了某个东西的非全名（词头“/”后面的旧名、别名、简写）、全名又不在查词里的：[(查词, 全名)]。
-    整词比、不分大小写；单个字、本身是另一条全名的不算。命名演进的影子（runbook D5，2026-11-08）：evoke 记进足迹、不给人看，
+    整词比、不分大小写；单个字、本身是另一条全名的不算。命名演进的影子（2026-11-08）：evoke 记进足迹、不给人看，
     攒一阵看拿旧名查的有多少、给全名帮不帮得上。"""
     es = entries(path)
     fulls = {e["full"].lower() for e in es}

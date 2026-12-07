@@ -1,4 +1,4 @@
-"""安装器：把一台机器装成 mh 的服务端或客户端（design/deploy/设计.md“安装器”）。纯程序，不调用模型。
+"""安装器：把一台机器装成 mh 的服务端或客户端。纯程序，不调用模型。
 
     python3 -m mh.deploy install server [--apply] [--from oldhost:/usr/local/mh-tools] [--pip-index URL] [--services]
     python3 -m mh.deploy install client --server <服务机> [--apply]
@@ -9,6 +9,9 @@
 """
 import json
 import os
+import re
+import shlex
+import tomllib
 import shutil
 import sqlite3
 import subprocess
@@ -126,7 +129,7 @@ RELAY_SRC = REPO / "mh/synapse/hosts/relay"
 
 
 def relay_step(root, which=shutil.which):
-    """mh-relay（X10）：从仓库里的 crate 编，二进制放工具根下 relay/mh-relay（编译产物不进仓库）；源码比它新就重编。"""
+    """mh-relay：从仓库里的 crate 编，二进制放工具根下 relay/mh-relay（编译产物不进仓库）；源码比它新就重编。"""
     d = root / "relay"
     out = d / "mh-relay"
     srcs = [RELAY_SRC / "Cargo.toml", RELAY_SRC / "Cargo.lock", *sorted((RELAY_SRC / "src").glob("*.rs"))]
@@ -146,7 +149,7 @@ def relay_step(root, which=shutil.which):
 
 
 def mcp_step(start=False):
-    """常驻的 MCP 服务（X10）：只读库加写足迹，和 relay 配套；不是单写的三个循环，注册了就起。"""
+    """常驻的 MCP 服务：只读库加写足迹，和 relay 配套；不是单写的三个循环，注册了就起。"""
     from ..rhythm import register
     name = "memory-harness-mcp"
     state, changed = register.state(name), bool(register.diff(name))
@@ -158,7 +161,7 @@ def mcp_step(start=False):
 
 
 def tunnel_step(start=False, cfg=None):
-    """隧道（X7）：实例配置有 [deploy.tunnel] 的服务机才要（macOS 上 launchd 起的第三方程序连不了局域网）。不碍单写，注册了就起。"""
+    """隧道：实例配置有 [deploy.tunnel] 的服务机才要（macOS 上 launchd 起的第三方程序连不了局域网）。不碍单写，注册了就起。"""
     from . import tunnel
     from ..rhythm import register
     cfg = tunnel.config() if cfg is None else cfg
@@ -226,6 +229,8 @@ def service_steps(start=False, data_ok=True):
 
 def _start(name):
     from ..rhythm import register
+    if register.PLATFORM == "launchd" and register.diff(name) and register.state(name) not in ("not-found", "not-loaded"):
+        _check(["launchctl", "bootout", f"gui/{os.getuid()}/{name}"])
     register.apply([name])
     if register.PLATFORM == "systemd":
         _check(["systemctl", "--user", "restart", name])
@@ -278,20 +283,41 @@ def forward_step(server, python=None, path=None):
     from ..synapse.hosts import forward
     path = path or forward.CONFIG
     import socket
-    want = {"ssh": server, "repo": "memory-harness", "python": python or "python3", "device": socket.gethostname()}
-    have = forward.config(path) or {}
-    if all(have.get(k) == v for k, v in want.items()):
+    from ..synapse.hosts import read_config, write
+    original = read_config(path)
+    try:
+        have = tomllib.loads(original or "")
+    except tomllib.TOMLDecodeError as e:
+        return Step("转发", HUMAN, f"{path} 读不了：{e}")
+    if have.get("ssh") == server and (python is None or have.get("python", "python3") == python):
         return Step("转发", OK, f"{path} → {server}")
-    text = "".join(f'{k} = {json.dumps(v)}\n' for k, v in want.items())
+    if original is None:
+        want = {"ssh": server, "repo": "memory-harness", "python": python or "python3", "device": socket.gethostname()}
+        text = "".join(f'{k} = {json.dumps(v)}\n' for k, v in want.items())
+    else:
+        changes = {"ssh": server, **({"python": python} if python is not None else {})}
+        want = {**have, **changes}
+        text = original
+        for key, value in changes.items():
+            if key not in have:
+                text = f"{key} = {json.dumps(value)}\n" + text
+            elif have[key] != value:
+                pattern = rf"""(?m)^([ \t]*{key}[ \t]*=[ \t]*)(?:"(?:\\.|[^"\\])*"|'[^'\n]*')"""
+                text = re.sub(pattern, lambda m: m[1] + json.dumps(value), text, count=1)
+        if tomllib.loads(text) != want:
+            return Step("转发", HUMAN, f"请在 {path} 更新服务机名或解释器，保留其他配置")
+    repo = want.get("repo", "memory-harness")
+    interpreter = want.get("python", "python3")
 
     def do():
+        probe = "import mh.engram.store as s; print(s.DEFAULT_DB.exists())"
         r = _run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", server,
-                  f"cd memory-harness && {want['python']} -c 'import mh.engram.store as s; print(s.DEFAULT_DB.exists())'"])
+                  f"cd {shlex.quote(repo)} && {shlex.join([interpreter, '-c', probe])}"])
         if r.returncode or r.stdout.strip() != "True":
-            raise SystemExit(f"服务机 {server} 上没装好（~/memory-harness 的检出或库）：{(r.stderr or r.stdout).strip()}")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("# 宿主入口转给 mh 服务机（mh/synapse/hosts/forward.py）；删掉即回本机\n" + text)
-    return Step("转发", TODO, f"写 {path}：{text.strip().replace(chr(10), '，')}", do)
+            raise SystemExit(f"服务机 {server} 上没装好（{repo} 的检出或库）：{(r.stderr or r.stdout).strip()}")
+        write(path, text, original=original)
+    detail = text.strip().replace(chr(10), '，') if original is None else f"服务机 {server}"
+    return Step("转发", TODO, f"写 {path}：{detail}", do)
 
 
 def host_steps():
@@ -309,11 +335,14 @@ def host_steps():
             continue
 
         def do(auto=auto):
+            ok = True
             for s in auto:
                 try:
                     s.do()
                 except Exception as e:        # 一项接不上不挡别的和后面的部署步骤
+                    ok = False
                     print(f"没装成：{s.what}：{e}", flush=True)
+            return ok
         detail = "；".join(manual) if manual else f"缺 {len(auto)} 项（python3 -m mh hosts {host} 看明细）"
         out.append(Step(f"宿主 {host}", TODO if auto else HUMAN, detail, do if auto else None))
     if not out:
@@ -361,14 +390,17 @@ def main(argv):
             print("\n加 --apply 做“缺”的那些步；“人”的要先处理")
         return
     def apply(actions):
+        ok = True
         for s in actions:
             if s.state == TODO and s.do:
                 print(f"\n做：{s.name}", flush=True)
-                s.do()
+                if s.do() is False:
+                    ok = False
+        return ok
 
     fresh_data = a.role == "server" and a.fresh and a.services and any(
         s.name == "数据" and s.state == TODO for s in steps)
-    apply(steps)
+    ok = apply(steps)
     if fresh_data:
         # 建库是服务的前置条件；只补执行刚刚解锁的服务，不重跑安装步骤。
         deferred = {s.name for s in steps if s.state == HUMAN and
@@ -381,3 +413,5 @@ def main(argv):
         print()
         if not verify(Path(__import__("mh.engram.store", fromlist=["DEFAULT_DB"]).DEFAULT_DB)):
             raise SystemExit("验收没过")
+    if a.role == "client" and (not ok or any(s.state != OK for s in steps)):
+        raise SystemExit(1)

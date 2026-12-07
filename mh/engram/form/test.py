@@ -150,7 +150,7 @@ class FormTest(unittest.TestCase):
         self.assertTrue(rows[-1]["why"].startswith("待审视：") and f"E{late}" in rows[-1]["why"])
         self.assertEqual(self.conn.execute("SELECT count(*) FROM act_detail WHERE step='attach'").fetchone()[0], 1)
         self.assertEqual(form.units(self.conn, self.now), [])
-        self.assertTrue(form.entries(self.conn)["T3"]["review"].startswith("待审视："))          # 读的一侧看得到（J6）
+        self.assertTrue(form.entries(self.conn)["T3"]["review"].startswith("待审视："))          # 读的一侧看得到
         me = st.main_operator(self.conn, "m")                                                   # 主会话看过：改挂到同一条线，标记就清掉
         form.feedback_attach(self.conn, me, 3, "带着新内容看过了，挂得对", line="L1")
         self.assertEqual(form.entries(self.conn)["T3"]["review"], "")
@@ -188,7 +188,7 @@ class FormTest(unittest.TestCase):
         self.assertEqual(form.units(self.conn, self.now), [])
 
     def test_request_redo(self):
-        """申请重做（C1，2026-10-19）：一段会话被切成两份会话记录，主会话写一张申请指向这两份的陈述；form 认领，整段从 pack 起
+        """申请重做（2026-10-19）：一段会话被切成两份会话记录，主会话写一张申请指向这两份的陈述；form 认领，整段从 pack 起
         合成一个单位重做，起名不接原来的入口，挂线重新挂；原来的整理、起名、挂线不再算数，act 只追加。"""
         a = self._session("s1", "2026-10-17T08:00:00Z")
         self._run(self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL], ["挂到：新线 X 升级｜为什么：新的目标"]))
@@ -366,8 +366,21 @@ class FormTest(unittest.TestCase):
     def _run(self, fakes, **kw):
         return form.run(self.conn, workers=1, models=fakes, log=io.StringIO(), now=self.now, **kw)
 
+    def test_env_error_stops_new_pack_calls_and_leaves_work_pending(self):
+        for i in range(6):
+            self._session(f"retry-{i}", "2026-10-01T10:00:00Z")
+        limited = self._fakes(packs=[RuntimeError("You've hit your usage limit")] * 6)
+        self.assertEqual(self._run(limited), (1, 1))
+        self.assertEqual(form.run(self.conn, workers=2, models=limited, now=self.now, log=io.StringIO()), (2, 2))
+        self.assertEqual(form.run(self.conn, workers=2, models=limited, now=self.now, log=io.StringIO(), retrying=True), (1, 1))
+        self.assertEqual(self._acts("pack"), 4)
+        healthy = self._fakes(packs=["无"] * 6)
+        form.run(self.conn, workers=2, models=healthy, now=self.now, log=io.StringIO(), retrying=True)
+        self.assertEqual(self._acts("pack"), 10)
+        self.assertEqual(len(form.history(self.conn).packed), 12)   # 六段会话，每段两个 E
+
     def test_structure(self):
-        """会话结构（D4，2026-11-05）：挂完线以后做；越界的陈述编号、指向不存在节点的边去掉；陈述没变不重做。"""
+        """会话结构（2026-11-05）：挂完线以后做；越界的陈述编号、指向不存在节点的边去掉；陈述没变不重做。"""
         a = self._session("s1", "2026-10-17T08:00:00Z")
         self._run(self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL], ["挂到：新线 X 升级｜为什么：新的目标"]))
         got = form.structures(self.conn)
@@ -500,7 +513,7 @@ class FormTest(unittest.TestCase):
         self.assertEqual(st.requests(self.conn, "form"), [])                  # 认领过了
 
     def test_auto_repack_capped(self):
-        """页对齐检查重写后仍不合规的，form 自动给自己写一张重做申请（沿用入口和挂线）；重做以后还不合规就不再写（J4，防环）。"""
+        """页对齐检查重写后仍不合规的，form 自动给自己写一张重做申请（沿用入口和挂线）；重做以后还不合规就不再写（防环）。"""
         e = self._session("s1", "2026-10-17T08:00:00Z")
         bad = PACK.format(a=e[0], b=e[1]).replace(f"来源：E{e[0]}\n", f"来源：E{e[0]}-E{e[1]}\n", 1)
         self._run(self._fakes([bad, bad], [LABEL], ["挂到：新线 X 升级｜为什么：新的目标"]))       # 重写一次仍违规，入库
@@ -534,7 +547,7 @@ class FormTest(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT line FROM attachment ORDER BY id DESC").fetchone()[0], old_line)
 
     def test_main_request_level(self):
-        """申请按级别定下游（J2，2026-10-27）：主会话写的 level = statement，沿用入口（含手动改的名字）和挂线，不调模型起名；
+        """申请按级别定下游（2026-10-27）：主会话写的 level = statement，沿用入口（含手动改的名字）和挂线，不调模型起名；
         level = unit（或以前没写级别的主会话申请）才从起名、挂线从头来。"""
         a = self._session("s1", "2026-10-17T08:00:00Z")
         self._run(self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL], ["挂到：新线 X 升级｜为什么：新的目标"]))
@@ -571,7 +584,7 @@ class FormTest(unittest.TestCase):
         return self.conn.execute("SELECT count(*) FROM act_detail WHERE step=?", (step,)).fetchone()[0]
 
     def test_entry_level_redo(self):
-        """入口级的申请（J2，2026-10-27）：只重新起名，陈述留着（不再 pack）、挂线沿用（不再 attach）；模型看得到被指出的问题；
+        """入口级的申请（2026-10-27）：只重新起名，陈述留着（不再 pack）、挂线沿用（不再 attach）；模型看得到被指出的问题；
         起名认领这张申请。"""
         me, recs, line = self._formed()
         rid = st.request(self.conn, st.MAIN, "form", {"form_record": recs[:1], "level": ["entry"]}, "名字太泛，要带上回退", me, cause="manual")
@@ -592,7 +605,7 @@ class FormTest(unittest.TestCase):
         self.assertEqual(form.units(self.conn, self.now), [])
 
     def test_attach_level_redo(self):
-        """挂线级的申请（J2，2026-10-27）：只重新挂线，陈述和入口留着（不再 pack、起名）；模型看得到原来的挂线和被指出的问题。"""
+        """挂线级的申请（2026-10-27）：只重新挂线，陈述和入口留着（不再 pack、起名）；模型看得到原来的挂线和被指出的问题。"""
         me, recs, line = self._formed()
         rid = st.request(self.conn, st.MAIN, "form", {"form_record": recs[:1], "level": ["attach"]}, "线名起窄了，应当另起一条", me, cause="manual")
         self.conn.commit()
@@ -692,7 +705,7 @@ class FormTest(unittest.TestCase):
         self.assertIn("## 第 2 轮", first)
 
     def test_induce_program(self):
-        """归纳的程序部分（G6，2026-10-29）：解析、检查、程序补的数字、主列。"""
+        """归纳的程序部分（2026-10-29）：解析、检查、程序补的数字、主列。"""
         from . import induce
         out = "### 归纳1\nX 起不来，查明是数据目录变了。\n来源：陈述2、陈述3、陈述4\n转折：陈述3\n\n### 归纳2\nY。\n来源：陈述4、陈述5\n转折：陈述1\n"
         got = induce.parse(out)
@@ -803,7 +816,7 @@ class FormTest(unittest.TestCase):
         self.assertEqual(form.entries(self.conn)["T2"]["parent"], "L1")
 
     def test_feedback_attach_move(self):
-        """搬线和中间层（2026-10-24，L44 按索引粗分）：新线接替旧线（from，重名不拦），旧线清空后标 retired、不进候选；
+        """搬线和中间层（2026-10-24 按索引粗分）：新线接替旧线（from，重名不拦），旧线清空后标 retired、不进候选；
         新线可以挂在一条线下面（中间层），只有子线的线不算清空；新线可以建在别的工作区。"""
         a = self._session("s1", "2026-10-17T08:00:00Z")
         b = self._session("s2", "2026-10-17T09:00:00Z")
@@ -914,7 +927,7 @@ class FormTest(unittest.TestCase):
         self.assertEqual([u["unit"][1] for u in form.units(self.conn, self.now)], ["s1"])
 
     def test_switched_off_session_unreadable(self):
-        """/no-observe 在 form 读过之后（J5，2026-10-27）：会话入口读不到（pool、entries 都不列，线跟着清空），/do-observe 后回来。"""
+        """/no-observe 在 form 读过之后（2026-10-27）：会话入口读不到（pool、entries 都不列，线跟着清空），/do-observe 后回来。"""
         a = self._session("s1", "2026-10-17T08:00:00Z")
         self._run(self._fakes([PACK.format(a=a[0], b=a[1])], [LABEL], ["挂到：新线 X 升级｜为什么：新的目标"]))
         self.assertEqual(len(form.entries(self.conn)), 1)
@@ -938,7 +951,7 @@ class FormTest(unittest.TestCase):
 
     def test_wait_follows_observe_idle(self):
         """form 等会话告一段落按 observe 的 IDLE（dsh 125 分钟），不是自己的 60 分钟：J1 以后还在进行的会话不进门槛，
-        只靠 60 分钟的话，快道读过的 E 会先被整理，预览读完的再变成续上或中间插入（J8，2026-10-27）。"""
+        只靠 60 分钟的话，快道读过的 E 会先被整理，预览读完的再变成续上或中间插入（2026-10-27）。"""
         self._session("s1", "2026-10-17T08:00:00Z")
         for hours, want in ((1.5, []), (2.5, ["s1"])):
             now = datetime(2026, 10, 17, 8, 0, tzinfo=timezone.utc) + timedelta(hours=hours)
@@ -960,7 +973,7 @@ class FormTest(unittest.TestCase):
         self.assertEqual([tuple(r) for r in self.conn.execute("SELECT entry, line FROM attachment")], [(1, 1)])
 
     def test_redo_after_old_success(self):
-        """旧的 pack 成功过，晚到的 E 让它重做，重做失败满次数：进待重做清单（G9）；成功之前的失败不算进重做的次数。"""
+        """旧的 pack 成功过，晚到的 E 让它重做，重做失败满次数：进待重做清单；成功之前的失败不算进重做的次数。"""
         a = self._session("s1", "2026-10-17T08:00:00Z")
         first = self._fakes([TimeoutError("超时"), TimeoutError("超时"), PACK.format(a=a[0], b=a[1])], [LABEL],
                             ["挂到：新线 X 升级｜为什么：新的目标"])
@@ -1483,7 +1496,7 @@ class GlossaryIndexTest(unittest.TestCase):
             self.assertEqual(path.read_text(), before)
 
     def test_fuller(self):
-        """命名演进的影子（D5，2026-11-08）：查词里的非全名对到全名；全名已在、单个字、本身是另一条全名的不算。"""
+        """命名演进的影子（2026-11-08）：查词里的非全名对到全名；全名已在、单个字、本身是另一条全名的不算。"""
         from . import glossary
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "glossary.md"
@@ -1495,7 +1508,7 @@ class GlossaryIndexTest(unittest.TestCase):
             self.assertEqual(glossary.home(path), "")
 
     def test_workspace_glossary_and_target_workspace(self):
-        """按工作区读词典（runbook D6，2026-11-19）与开错工作区新线归位。"""
+        """按工作区读词典（2026-11-19）与开错工作区新线归位。"""
         from unittest import mock
         from . import glossary
         with tempfile.TemporaryDirectory() as tmp:

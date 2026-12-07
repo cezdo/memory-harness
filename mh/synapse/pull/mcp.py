@@ -10,7 +10,7 @@
 - observe-now（2026-10-30 加，2026-11-06 撤，v0.41）：“我”让观察现在把尾巴读掉；用户 11-06：快不该放在 SSD 层，连同快道一起撤。
   以后改成调用即标记，11-13 定名 shiori（见下）。
 - yorimichi（2026-10-28）：“我”在对话阶段变了时记一次允许联想拐几次（1 平常，0 只在一被打断就容易出错时，2–3 发散；2026-11-02 改成以 1 为常态），联想的钩子读它；实现在 push/yorimichi。
-- shiori（2026-11-13，runbook I7）：“我”给这一轮夹栞；调用本身留在会话日志里就是标记，服务这边不写任何东西（engram/observe/shiori）。
+- shiori（2026-11-13）：“我”给这一轮夹栞；调用本身留在会话日志里就是标记，服务这边不写任何东西（engram/observe/shiori）。
 - feedback（2026-10-19 加，2026-11-02 撤，v0.36）：现阶段反馈少、集中、用户在场，主会话没用过这个工具（130 次反馈都是开发中直接调
   form 写的），撤出 MCP；form 的反馈函数和命令行 `mh engram feedback` 留着，以后阶段变了再接（Engram 设计“反馈”）。
 注册（用户级，所有工作区都能用；观察者的 claude -p 带 --strict-mcp-config 和独立配置目录，不会加载它）：
@@ -90,7 +90,7 @@ def tools():
 
 # 这条连接是谁（2026-11-26 试 relay）：直接起的进程就是本进程自己；经 relay 连进常驻服务的，用 relay 开头报的那份。
 # 只认这几个环境变量和 cwd、父进程号：认宿主、会话、目录用（_host、_session、unplugged）。
-ENV_KEYS = ("MH_HOST", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "MH_HOST_PID", "MH_DEVICE", "MH_CLIENT_HOME")
+ENV_KEYS = ("MH_HOST", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "MH_HOST_PID", "MH_DEVICE", "MH_CLIENT_HOME", "MH_MCP_SHARED")
 _CTX = contextvars.ContextVar("mcp_ctx", default=None)
 
 
@@ -101,7 +101,15 @@ def _env(k):
 
 def _cwd():
     ctx = _CTX.get()
-    return ctx["cwd"] if ctx else os.getcwd()
+    return ctx["cwd"] if ctx else os.environ.get("MH_CLIENT_CWD") or os.getcwd()
+
+
+SHARED = False      # 一个进程管所有会话（dsh 插件，`--shared`）：启动目录只是插件配的 mh 检出，不代表哪段会话
+
+
+def _launch_unplugged():
+    """按会话起的连接从不接 mh 的目录里起：整条连接都不接（列表空、调用一律拒绝，参数里另给的 cwd 也不算）。"""
+    return not (SHARED or _env("MH_MCP_SHARED") == "1") and unplugged(_cwd())
 
 
 def _ppid():
@@ -156,7 +164,7 @@ def call(conn, name, args):
         got = take(name, args)
         if got and not args.get("session"):
             args = dict(args, session=got.get("session") or "", cwd=args.get("cwd") or got.get("cwd") or "")
-    if unplugged(args.get("cwd") or _cwd()):
+    if _launch_unplugged() or unplugged(args.get("cwd") or _cwd()):
         return UNPLUGGED_SAID
     kw = dict(session=_session(args, host), host=host, purpose="interactive", cwd=args.get("cwd") or _cwd(), note=args.get("note") or "")
     if name in ("evoke", "relive", "roam"):
@@ -164,7 +172,7 @@ def call(conn, name, args):
     if name == "yorimichi":     # 允许联想拐几次（push/yorimichi，2026-10-28）：联想的钩子按它给不给、给几条
         from ..push import yorimichi
         return yorimichi.record(kw["session"], args.get("width"), args.get("why") or "", host=host)
-    if name == "shiori":        # 栞（I7，2026-11-13；2026-11-29 分 important 7 天手边备忘与 wonder 独处念头）
+    if name == "shiori":        # 栞（2026-11-13；2026-11-29 分 important 7 天手边备忘与 wonder 独处念头）
         from ...engram.observe import shiori
         try:
             return shiori.record(args.get("why"), args.get("kind"), session=kw["session"], host=host, cwd=kw["cwd"])
@@ -205,7 +213,7 @@ def handle(conn, msg):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": [] if unplugged(_cwd()) else tools()}     # 不接 mh 的目录里起的（Claude Code、codex 按会话起）：不给工具
+        result = {"tools": [] if _launch_unplugged() else tools()}     # 不接 mh 的目录里起的（Claude Code、codex 按会话起）：不给工具
     elif method == "tools/call":
         p = msg.get("params") or {}
         try:
@@ -223,7 +231,7 @@ def handle(conn, msg):
 def serve(stdin=sys.stdin, stdout=sys.stdout, run=None):
     """run(msg) → 回复：不给就在本进程开库、直接 handle（stdio 时）；常驻服务给的是交给它那个工作线程去做。"""
     if run is None:
-        conn = library()
+        conn = None if _launch_unplugged() else library()      # 不接 mh 的目录里起的：不开库（客户端上转发前就地起的也一样）
         run = lambda m: handle(conn, m)
     for line in stdin:
         line = line.strip()
@@ -387,6 +395,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["daemon"]:
         daemon()
     else:
-        from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机（X7），不返回
-        forward.maybe()
+        from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机，不返回；不接 mh 的目录里起的留在本机（不开库、不列工具）
+        SHARED = "--shared" in sys.argv[1:]        # dsh 插件共用的一个：不按启动目录判，按每次调用的 cwd 判
+        forward.maybe(cwd=None if SHARED else os.getcwd())
         serve()

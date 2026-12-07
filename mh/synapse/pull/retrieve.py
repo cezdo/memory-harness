@@ -1,7 +1,6 @@
 """检索：一组查词 → 入口池里的候选（design/synapse/设计.md“检索”）。纯程序。
 
 2026-10-18：form 挂线（第 ③ 步）查已有的文件夹和话题线，和对话里的 search 是同一类逻辑，代码放在 Synapse，form 调用它。
-实验：tmp/retrieval-format/keys.py（索引词的匹配）、tmp/form-attach/retrieve.py（两路、大词、强弱）。
 
 入口（entry）：{"name", "topic", "words": {"lists": [[叫法…], …], "constraints": [...]}, "stops": [停在…]}。
 - 索引词（words）：一组是同一个东西的几种叫法；组之间默认没有约束。约束三种：order（同一个查词里按顺序出现）、

@@ -1,5 +1,5 @@
 """读 dsh 的会话日志（~/.dsh/sessions/<workspace>/<session>/session*.jsonl.zstd）：联想读上下文、命中找工具调用都用它。
-Synapse 自己读宿主文件，不经 Engram 的采集（重构 A5：各宿主的解析器归 observe，Synapse 不 import observe）。"""
+Synapse 自己读宿主文件，不经 Engram 的采集（重构：各宿主的解析器归 observe，Synapse 不 import observe）。"""
 import json
 import subprocess
 from pathlib import Path

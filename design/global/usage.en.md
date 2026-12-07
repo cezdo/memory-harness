@@ -4,7 +4,7 @@
 
 ## Install and check
 
-You need Linux or macOS and Python 3.11 or later (Homebrew `python@3.12` on macOS; the system one is too old). Reading dsh logs or compressed Codex history requires the `zstd` command. Core storage, reading and tests use only the standard library. Clone the repository and run it in place, without installing a package: host hooks and resident services point at this checkout, so rerun `mh hosts` and `mh rhythm --register` if you move it.
+You need Linux or Apple silicon macOS (Intel Macs are not supported) and Python 3.11 or later (Homebrew `python@3.12` on macOS; the system one is too old). Reading dsh logs or compressed Codex history requires the `zstd` command. Core storage and reading need no third-party Python packages; running the tests also needs external tools such as `zstd`. If you use the bundled AGY ACP script, check that the interpreter it picks is Python 3.11 or later. Clone the repository and run it in place, without installing a package: host hooks and resident services point at this checkout, so if you move it, preview with `mh hosts` and `mh rhythm --register`, then run each again with `--apply`. Whatever `MH_HOME`, `MH_INSTANCE` and `MH_DB` are set in the shell you register from are written into the service definitions as absolute paths: for a custom instance, run `mh rhythm --register --apply` from a shell with those variables set, and register again after moving them.
 
 ```sh
 git clone <repository-url> ~/memory-harness
@@ -24,7 +24,7 @@ In this guide `mh` means `python3 -m mh` inside the checkout. If you only want t
 ## From nothing to recall
 
 1. **Connect hosts**: `mh hosts` shows what is missing and `mh hosts --apply` installs it; restart the hosts, and trust new Codex hooks in `/hooks`. Claude Code, Codex, dsh and AGY are supported; the [integration manual](../synapse/接入.md) (Chinese) lists what gets written, and how to connect other harnesses.
-2. **Models**: log in to the Codex CLI. By default preview and formation use Sol, rough reading Luna and precise reading Terra. Luna is adequate for rough reading; Terra and Sol read better: set `rough_model = "terra-codex-rough"` and `deep_model = "sol-codex-deep"` under `[observe]` in the instance configuration. Observation and formation send conversation content to the chosen model provider.
+2. **Models**: log in to the Codex CLI. Everything defaults to Codex: preview and formation use Sol, rough reading Luna and precise reading Terra. Luna is adequate for rough reading; Terra and Sol read better. With quota to spare you can follow the author's own setup: under `[observe]` in the instance configuration set `rough_model = "terra-codex-rough"` and `deep_model = "sol-codex-deep"`, and add `preview_pool = ["sol62", "sonnet"]` so the resident loop's preview rotates between Sol and Claude Sonnet by quota (requires the Claude CLI; windows given to Sonnet, including user input, go to Anthropic). Observation and formation send conversation content to the chosen model provider.
 3. **Resident loops**: preview with `mh rhythm --register`, add `--apply` to install. On Linux also run `systemctl --user start memory-harness-observe memory-harness-form memory-harness-tidy`; macOS starts them on install. The service PATH is built from the host commands found at registration time, so register again after installing a new one.
 4. **Check**: a conversation’s last turn is collected, and the conversation observed and formed, after it pauses (no new messages for 65 minutes in Claude Code, 125 elsewhere; change with `[observe.idle_minutes]` in the instance configuration). `mh observe` and `mh form` run one batch with logs; then try `mh evoke <word>` or ask your assistant to recall.
 
@@ -41,12 +41,12 @@ python3 -m mh hosts --apply      # replace them (configs are backed up)
 python3 -m mh rhythm --register  # add --apply if the service files changed
 ```
 
-Then restart running hosts and resident services. In Codex, trust the hooks whose command changed again in `/hooks`.
+Then restart running hosts and resident services. New parsing rules apply to records collected afterwards; an upgrade does not rewrite turns already in the database. In Codex, trust the hooks whose command changed again in `/hooks`.
 
 - Linux: `systemctl --user try-restart 'memory-harness-*'` restarts only the services that are running.
-- macOS: `for s in ~/Library/LaunchAgents/memory-harness-*.plist; do launchctl kickstart -k "gui/$(id -u)/$(basename "$s" .plist)"; done`. A service whose file changed needs `launchctl bootout` followed by `launchctl bootstrap` to read the new file.
+- macOS: `for s in $(launchctl list | awk '$1 != "-" && $3 ~ /^memory-harness-/ {print $3}'); do launchctl kickstart -k "gui/$(id -u)/$s"; done` restarts only the services that are running (kickstarting every plist would also start loaded services that were idle). A service whose file changed needs `launchctl bootout` followed by `launchctl bootstrap` to read the new file.
 
-If you installed the `mh` command into a virtual environment, run `.venv/bin/pip install .` again. In a server and client deployment, upgrade both machines.
+If you installed the `mh` command into a virtual environment, run `.venv/bin/pip install .` again. In a [multi-host deployment](设计.md#多主机部署) (Chinese), upgrade the server and every client.
 
 Coming from `0.1.2a10` or earlier: `mh hosts` is new in `0.1.2a11`. It replaces in place what the older installers wrote and keeps commands you wrapped yourself (see the [integration manual](../synapse/接入.md#内置宿主), Chinese). Precise and rough reading now default to Codex (Terra and Luna); previously they used the DeepSeek API and Terra. To keep those, set `deep_model = "deepseek-api-deep"` and `rough_model = "terra-codex-rough"` under `[observe]` in the instance configuration. Switching models affects only turns not yet read; nothing already read is read again.
 
@@ -102,7 +102,7 @@ mh roam
 mh relive L3:T5 --said
 ```
 
-`collect` reads local host conversations and saves their original text to the instance. Confirm the data directory first. Originals may contain credentials and other sensitive content; keep databases and generated reading pages private. The tidy loop removes host session files that were opened but never used, hourly; sessions touched in the last six hours, and ones with a user message or a reply, are kept; removed files are logged to `cleaned.jsonl` in the data directory. `evoke` searches by words, `relive` expands handles and traces original statements, and `roam` browses workspaces, lines and topics.
+`collect` reads local host conversations and saves their original text to the instance. Confirm the data directory first. Originals may contain credentials and other sensitive content; keep databases and generated reading pages private. mh does not delete host session files by default. Optional empty-session cleanup is enabled with `clean_empty_sessions = true` under `[observe]` in the instance configuration; the tidy loop then removes, hourly, main-session files from which mh cannot extract anything: no turn has a final reply from the assistant. A user message alone does not protect the session file from cleanup (an interrupted or failed first request counts as empty); for Claude Code the same-named companion directory goes too. Sessions touched in the last six hours, and sessions under `[connect].unplugged`, are kept. To keep such a session, copy it out of the host's session directory before then; removed files are logged to `cleaned.jsonl` in the data directory. `evoke` searches by words, `relive` expands handles and traces original statements, and `roam` browses workspaces, lines and topics.
 
 `mh boot` previews session-start context for the current workspace; `mh standing` remains an alias. Topic lines can contain child lines; reading shows child-line counts, total topics and the latest date. Emptied lines are excluded from search and maps, while old handles still open and show replacement lines. MCP calls with unknown argument names or missing required arguments return specific errors and the supported arguments.
 

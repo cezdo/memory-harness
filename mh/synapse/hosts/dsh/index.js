@@ -105,7 +105,7 @@ function mcpClient(cfg, logger) {
   let proc = null, buf = "", nextId = 1;
   const pending = new Map();
   function start() {
-    proc = spawn(cfg.python, ["-m", "mh.synapse.pull.mcp"], { cwd: cfg.repo, env: childEnv(cfg), stdio: ["pipe", "pipe", "pipe"] });
+    proc = spawn(cfg.python, ["-m", "mh.synapse.pull.mcp", "--shared"], { cwd: cfg.repo, env: childEnv(cfg), stdio: ["pipe", "pipe", "pipe"] });
     buf = "";
     proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (d) => {

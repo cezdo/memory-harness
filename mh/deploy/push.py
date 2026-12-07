@@ -1,4 +1,4 @@
-"""原文推送：客户端把宿主会话原文推到服务机的 ~ 下同样的相对位置（design/deploy/设计.md“安装器”）。
+"""原文推送：客户端把宿主会话原文推到服务机的 ~ 下同样的相对位置。
 
     python3 -m mh deploy push [--once]      # 常驻：Linux 上用 inotify 监听变化（防抖 2s + 5 分钟兜底），别处每 INTERVAL 秒推一次
 
@@ -106,8 +106,22 @@ def snapshot(src, out):
         source.close()
 
 
-def commands(server, roots, home=None, skip=None, stage=None, client=None, log=sys.stdout):
-    """→ 要跑的命令（列表的列表）：先在服务机上建好目录，再逐个 rsync。skip：root → 相对它、这次不推的路径（空会话）。
+def _literal(path):
+    """跳过的路径是字面的。rsync 的过滤规则只有含 * ? [ 时才当通配符、才认反斜线转义，否则按字面比：
+    含这几个字符的转义掉反斜线和 * ? [ ]，不含的原样给（转义了反而对不上）。"""
+    if not re.search(r"[*?\[]", path):
+        return path
+    return re.sub(r"([\\*?\[\]])", r"\\\1", path)
+
+
+def _anywhere(session):
+    """名单里的会话号 → 不锚定的排除：任何一层目录名、文件名里带着它的都不推（附属目录、只剩附属文件的会话、扫描后才写出的原件）。"""
+    return "*" + re.sub(r"([\\*?\[\]])", r"\\\1", session) + "*"
+
+
+def commands(server, roots, home=None, skip=None, stage=None, client=None, log=sys.stdout, sessions=()):
+    """→ 要跑的命令（列表的列表）：先在服务机上建好目录，再逐个 rsync。skip：root → 相对它、这次不推的路径（空会话、不接 mh 的目录里的会话；按字面匹配）。
+    sessions：客户端名单里不接 mh 的会话号，每个目录都按名字整段排除（_anywhere）。
     stage：放快照的临时目录（单个库文件要用）；client：快照在服务机上的名字里认客户端的那一段。拍不成的库这次不推，
     返回的列表里放一个 None。"""
     home = Path(home or Path.home())
@@ -121,8 +135,9 @@ def commands(server, roots, home=None, skip=None, stage=None, client=None, log=s
     mk = ["ssh", *SSH.split()[1:], server, "mkdir -p " + " ".join(dict.fromkeys(rels + frels))]
     out = [mk]
     for r, rel in zip(dirs, rels):
-        left = [*sorted((skip or {}).get(r, ())), *HOST_OWN.get(rel, ())]
-        out.append(["rsync", "-a", *[f"--exclude=/{x}" for x in left], "-e", SSH, f"{r}/", f"{server}:{rel}/"])
+        left = [*(_literal(x) for x in sorted((skip or {}).get(r, ()))), *HOST_OWN.get(rel, ())]
+        out.append(["rsync", "-a", *[f"--exclude=/{x}" for x in left],
+                    *[f"--exclude={_anywhere(x)}" for x in sorted(sessions)], "-e", SSH, f"{r}/", f"{server}:{rel}/"])
     for i, (f, rel) in enumerate(zip(files, frels)):
         if f.suffix != ".db":
             out.append(["rsync", "-a", "-e", SSH, str(f), f"{server}:{rel}/"])
@@ -141,11 +156,16 @@ def commands(server, roots, home=None, skip=None, stage=None, client=None, log=s
 
 
 def _skip(roots, log):
-    """空会话不推（2026-11-27）：出错就照常全推，不挡推送。"""
+    """空会话（2026-11-27）、不接 mh 的目录里的会话（12-07）不推。出错时：没配 [connect].unplugged 就照常全推，不挡推送；
+    配了就这一轮不推（全推会把不接 mh 的原文带过去），返回 None。"""
     from ..engram.observe import clean as c
+    from ..engram.store import instance
     try:
         return c.excludes(roots)
     except Exception as e:                                  # noqa: BLE001
+        if instance.UNPLUGGED:
+            print(f"判定要跳过的会话失败，这一轮不推：{str(e)[:200]}", file=log, flush=True)
+            return None
         print(f"判空会话失败，这次全推：{str(e)[:200]}", file=log, flush=True)
         return {}
 
@@ -154,8 +174,19 @@ def once(server, log=sys.stdout):
     from .migrate import source_roots
     rc = 0
     roots = source_roots()
+    skip = _skip(roots, log)
+    if skip is None:                         # 认不清哪些不接 mh：这一轮不推，下一轮再判
+        return 1
+    from ..engram.observe import clean as c
+    if c.HELD:
+        print(f"认不出归属、这一轮不推：{len(c.HELD)} 份（{c.HELD[0]} 等）", file=log, flush=True)
+    try:
+        sessions = [x for x in c.marks() if len(x) >= 8]
+    except (OSError, ValueError) as e:
+        print(f"会话号名单读不了，这一轮不推：{e}", file=log, flush=True)
+        return 1
     with tempfile.TemporaryDirectory(prefix="mh-push-") as stage:
-        for cmd in commands(server, roots, skip=_skip(roots, log), stage=stage, log=log):
+        for cmd in commands(server, roots, skip=skip, stage=stage, log=log, sessions=sessions):
             if cmd is None:
                 rc = rc or 1
                 continue
@@ -171,7 +202,10 @@ def clean(log=sys.stdout):
     """顺带清客户端上的空会话（engram/observe/clean.clean_client；2026-11-27）：本机判、本机删，规则和服务机清自己的一样；
     空会话推送时就跳过了，服务机上没有它的镜像。出错只记一行，不挡推送。"""
     from ..engram.observe import clean as c
+    from ..engram.store import instance
     from .migrate import source_roots
+    if not instance.CLEAN_EMPTY:          # 缺省关（用户 2026-12-03）：实例配置 [observe].clean_empty_sessions 打开
+        return
     try:
         got = c.clean_client(source_roots(), apply=True)
     except Exception as e:                                  # noqa: BLE001

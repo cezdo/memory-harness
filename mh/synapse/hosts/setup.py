@@ -17,7 +17,7 @@ import tomllib
 from datetime import datetime
 from pathlib import Path
 
-from . import link, mcp_command, ours_server, parse, python, relay, same_command, write
+from . import link, mcp_command, ours_server, parse, python, read_json_config, relay, same_command, write
 
 ROOT = Path(__file__).resolve().parents[3]
 HOSTS = ("claude", "codex", "dsh", "agy")
@@ -44,7 +44,7 @@ def present(host, home):
 
 
 def _read_json(path):
-    return json.loads(path.read_text().strip() or "{}") if path.exists() else {}
+    return read_json_config(path, allow_blank=True)[1]
 
 
 def _backup(path):
@@ -52,9 +52,9 @@ def _backup(path):
         shutil.copy2(path, path.with_name(f"{path.name}.bak-hosts-{datetime.now():%Y%m%d-%H%M%S-%f}"))
 
 
-def _write_json(path, data):
+def _write_json(path, data, original):
     _backup(path)
-    write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", original=original)
 
 
 def _commands(groups):
@@ -107,23 +107,28 @@ def _claude_mcp(home, cli, add, old):
     path, env = home / ".claude.json", _cli_env(home)
     _backup(path)
 
-    def put(entry):
-        data = _read_json(path)
+    if _read_json(path).get("mcpServers", {}).get("mh") != old:
+        raise ValueError(f"{path} 的 mh 项在安装期间已变，请重跑")
+
+    def put(entry, expected):
+        original, data = read_json_config(path, allow_blank=True)
+        if data.get("mcpServers", {}).get("mh") != expected:
+            raise ValueError(f"{path} 的 mh 项在安装期间已变，请重跑")
         data.setdefault("mcpServers", {})["mh"] = entry
-        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", original=original)
     if old:
         subprocess.run([cli, "mcp", "remove", "--scope", "user", "mh"], check=True, env=env)
     try:
         subprocess.run([cli, *add[1:]], check=True, env=env)
     except (OSError, subprocess.CalledProcessError):
         if old:
-            put(old)
+            put(old, None)
         raise
     if old:
         new = _read_json(path).get("mcpServers", {}).get("mh", {})
         merged = {**old, **new, "env": {**old.get("env", {}), **new.get("env", {})}}
         if merged != new:
-            put(merged)
+            put(merged, new)
 
 
 def _claude_groups(groups, mine, command, extra):
@@ -164,10 +169,10 @@ def claude(home):
             continue
 
         def do(event=event, mine=mine, module=module, hook=hook, extra=extra):
-            data = _read_json(settings)
+            original, data = read_json_config(settings, allow_blank=True)
             hooks = data.setdefault("hooks", {})
             hooks[event] = _claude_groups(hooks.get(event, []), mine, claude_hook(module, hook), extra)
-            _write_json(settings, data)
+            _write_json(settings, data, original)
         out.append(Step(f"{settings}：{event} {'换' if any(mine(c) for c in _commands(groups)) else '加'} {hook} 钩子", do))
     cmd = mcp_command(["env", f"PYTHONPATH={ROOT}", python(), "-m", "mh.synapse.pull.mcp"])
     server = _read_json(home / ".claude.json").get("mcpServers", {}).get("mh")
@@ -197,21 +202,16 @@ def codex(home):
     target = home / ".codex"
     out = []
     hooks = _read_json(target / "hooks.json").get("hooks", {})
-    want = ci.configuration()["hooks"]
-    entries = lambda groups: sorted((g.get("matcher", ""), h.get("command", ""), h.get("timeout"))
-                                    for g in groups for h in g.get("hooks", []))
-    # 现有的本适配器钩子要和该装的完全一样（该装的不经识别，认不出时按缺算）
-    hooks_stale = any(entries([dict(g, hooks=[h for h in g.get("hooks", []) if ci.ours(h.get("command", ""))])
-                               for g in hooks.get(ev, [])]) != entries(groups) for ev, groups in want.items())
+    hooks_stale = ci.updated_hooks(hooks) != hooks
     config = target / "config.toml"
-    parsed = ci.load(config)[1]
+    text, parsed = ci.load(config)
     server = parsed.get("mcp_servers", {}).get("mh", {})
     words = [server.get("command", ""), *server.get("args", [])]
     mcp_stale = (not same_command(words, ci.server_command()) or server.get("env", {}).get("PYTHONPATH") != str(ROOT)
                  or server.get("env", {}).get("MH_HOST") != "codex" or "default_tools_approval_mode" not in server)
     if mcp_stale:
         try:
-            ci.rewrite(ci.load(config)[0])
+            ci.rewrite(text or "")
         except ValueError as e:
             why = f"{e}；" if ours_server(server) else ""
             out.append(Step(f"{config}：{why}{ci.manual(server)}"))
@@ -301,13 +301,17 @@ def _dsh_plugins(profile):
         return []
 
     def do():
+        original, fresh = read_json_config(package, allow_blank=True)
+        for n, spec in want.items():
+            current = fresh.get("dependencies", {}).get(n)
+            if current != deps.get(n) and current != spec:
+                raise ValueError(f"{package} 里的 {n} 在安装期间已变，请重跑")
         for n, path in modules.items():        # 链接先做：建不成就还没登记
-            link(ROOT / DSH_PLUGINS[n], path, True, moved=(DSH_PLUGINS[n], *DSH_MOVED.get(n, ())))
-        fresh = _read_json(package)
+            link(ROOT / DSH_PLUGINS[n], path, True, moved=DSH_MOVED.get(n, ()))
         fresh.setdefault("dependencies", {}).update(want)
         listed = fresh.setdefault("dsh", {}).setdefault("profile", {}).setdefault("bundles", [])
         listed += [n for n in want if n not in listed]
-        _write_json(package, fresh)
+        _write_json(package, fresh, original)
     return [Step(f"{package}：挂 {'、'.join(want)}（链接到本仓库；装完重启 dsh）", do)]
 
 

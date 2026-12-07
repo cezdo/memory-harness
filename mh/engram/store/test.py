@@ -28,6 +28,29 @@ class ResourceTest(unittest.TestCase):
 
 
 class ConnectTest(unittest.TestCase):
+    def test_cleanup_requires_toml_boolean_true(self):
+        import subprocess
+        import sys
+        with tempfile.TemporaryDirectory() as d:
+            config = Path(d) / "instance.toml"
+            for value, enabled in [('true', 'True'), ('false', 'False'), ('"false"', 'False'), ('1', 'False')]:
+                config.write_text(f"[observe]\nclean_empty_sessions={value}\n")
+                out = subprocess.check_output([sys.executable, "-c", "from mh.engram.store.instance import CLEAN_EMPTY; print(CLEAN_EMPTY)"],
+                                              env={**os.environ, "MH_INSTANCE": str(config)}, text=True)
+                self.assertEqual(out.strip(), enabled)
+
+    def test_connect_patterns_must_be_string_list(self):
+        """[connect] 的路径写成别的类型（布尔、数字）：告警、按没配，不让每个入口都退出 1（astra 五审）。"""
+        import contextlib
+        import io as _io
+        from . import instance as i
+        err = _io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(i._patterns(True), ())
+            self.assertEqual(i._patterns([1]), ())
+        self.assertIn("字符串列表", err.getvalue())
+        self.assertEqual(i._patterns("/bench"), ("/bench",))
+
     def test_under_wildcards(self):
         """[connect] 的两项是路径的通配符（用户 2026-11-14：`*tmp`）：路径本身或任一上级对上就算，~ 先展开。"""
         from . import instance as i
@@ -242,7 +265,7 @@ class StoreTest(unittest.TestCase):
             self.conn.execute("INSERT INTO judgment(born, idx, text) VALUES(1, 0, 'x')")
 
     def test_request(self):
-        """申请（C1a，2026-10-19）：只写给直接相邻的一层，主会话除外；处理由 inputs 里带它的 act 推出。"""
+        """申请（2026-10-19）：只写给直接相邻的一层，主会话除外；处理由 inputs 里带它的 act 推出。"""
         from . import main_operator, request, requests
         me = main_operator(self.conn, "m")
         op = operator(self.conn, "f", "form", "former")
@@ -301,6 +324,10 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(outcome(None)[0], "ok")
         self.assertEqual(outcome("TimeoutExpired(['x'], 9)")[0], "timeout")
         self.assertEqual(outcome("HTTP 429 Too Many Requests")[0], "env_error")
+        for error in ("HTTP 500 Internal Server Error", "HTTP Error 504: Gateway Timeout", "unexpected status 500 Internal Server Error"):
+            self.assertEqual(outcome(error)[0], "env_error")
+            self.assertFalse(st.counted("content_error", error))
+        self.assertTrue(st.counted("content_error", "回答超过 500 字"))
         self.assertEqual(outcome("RuntimeError('codex exec 失败（1）：Selected model is at capacity. "
                                  "Please try a different model.')")[0], "env_error")
         self.assertEqual(outcome("RuntimeError('codex exec 失败（1）：ERROR codex_models_manager::manager: failed to refresh "

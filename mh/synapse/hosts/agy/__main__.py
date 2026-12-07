@@ -128,6 +128,10 @@ def main():
         raw = json.load(sys.stdin)
         d = _norm(raw)
         if action == "bind":
+            from ....engram.store.instance import unplugged
+            if unplugged(d["cwd"]):                  # 不接 mh 的目录：不记旁路、不改参数（12-07 astra 三审）
+                json.dump({"decision": "allow"}, sys.stdout, ensure_ascii=False)
+                return
             tc = raw.get("toolCall") or {}
             name = tc.get("name") or raw.get("tool_name") or ""
             args = tc.get("args") if "args" in tc else raw.get("tool_input") or {}
@@ -202,7 +206,7 @@ def main():
             if got:
                 ctx, _ = got
                 # 不带 metadata.user_markdown：带了 agy CLI 会把整条 systemMessage 丢掉，模型看不到、记录里也没有
-                # （2026-11-20 探针 tmp/agy-probe-2026-11-20，和它自己的文档不符）；给用户看的那一行在 agy 里就不显示了
+                # （2026-11-20 探针，和它自己的文档不符）；给用户看的那一行在 agy 里就不显示了
                 json.dump({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}, sys.stdout, ensure_ascii=False)
             else:
                 json.dump({}, sys.stdout, ensure_ascii=False)
@@ -226,6 +230,7 @@ def main():
 
 
 if __name__ == "__main__":
-    from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机（X7），不返回
-    forward.maybe()
+    from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机，不返回；钩子在不接 mh 的目录不转
+    act = sys.argv[1:2]
+    forward.maybe(**({"cwd": os.getcwd()} if act == ["mcp"] else {"quiet": '{"decision":"allow"}' if act == ["bind"] else "{}"}))
     main()

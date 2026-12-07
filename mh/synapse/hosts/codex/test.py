@@ -54,7 +54,7 @@ class ContextTest(unittest.TestCase):
 
 class RelayTest(unittest.TestCase):
     def test_mcp_command(self):
-        """装了 relay（X10）MCP 命令前面加 `mh-relay --`，没装原样（hosts 共用，codex、agy 的安装器都走它）。"""
+        """装了 relayMCP 命令前面加 `mh-relay --`，没装原样（hosts 共用，codex、agy 的安装器都走它）。"""
         from unittest.mock import patch
         from .. import mcp_command
         from ....engram.store import instance

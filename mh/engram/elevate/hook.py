@@ -51,6 +51,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机（X7），不返回
-    forward.maybe()
+    from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机，不返回；不接 mh 的目录不转（同 main 里那一支）
+    forward.maybe(quiet='{"decision":"allow"}' if sys.argv[1:3] == ["agy", "pre"] else "")
     sys.exit(main(sys.argv))

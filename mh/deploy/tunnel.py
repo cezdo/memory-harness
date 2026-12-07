@@ -1,4 +1,4 @@
-"""隧道（X7，design/deploy“macOS 服务端连局域网走隧道”）：服务机按实例配置 [deploy.tunnel] 起一条 ssh，
+"""隧道（design/deploy“macOS 服务端连局域网走隧道”）：服务机按实例配置 [deploy.tunnel] 起一条 ssh，
 把要连的局域网端口映射到本机回环，同时当这台机器 ssh 到那边的复用主连接。
 
 为什么要它：macOS 的本地网络权限拦 launchd 起的第三方程序连局域网（`No route to host`），系统设置里的开关管不到，

@@ -7,7 +7,7 @@
 日志是数据目录的 kernel-log.jsonl，只追加。钩子要轻（每次调工具都跑），只用标准库；出错放行，见 hook.py。
 读日志照 Linux 的内核日志（dmesg，2026-10-30）：一条一行、前缀固定（编号、时刻、级别、谁、种类、会话、摘要），按级别筛，
 连着的同类折成一行；diff、哈希留在原件里，按编号展开（view、detail）。grant 的原话、edit 那一轮本来就在宿主的会话记录里，
-采集已经收进库，日志不再收一遍（runbook N3）。
+采集已经收进库，日志不再收一遍。
 设计见 design/engram/elevate/设计.md（2026-11-13 从 Synapse 搬来：core.md 是正本，改它的门归 Engram）。
 """
 import difflib
@@ -362,15 +362,15 @@ def _link(src, dst, apply):
 
 def _hooks(path, host, python, apply):
     """把四个事件的钩子加进宿主配置（已经有就不动，别处的写法换掉）；改之前留一份备份。"""
-    from ...synapse.hosts import has_hook, repoint, write
-    data = json.loads(path.read_text()) if path.exists() else {}
+    from ...synapse.hosts import has_hook, read_json_config, repoint, write
+    original, data = read_json_config(path)
     hooks = data.setdefault("hooks", {})
     script = shlex.quote(str(HERE / "hook.py"))      # 检出路径可能带空格
     added = []
     for name, (event, matchers) in EVENTS.items():
         groups = hooks.setdefault(name, [])
         command = f"{shlex.quote(python)} -I -S {script} {host} {event}"
-        if repoint([g.get("hooks", []) for g in groups], SCRIPTS, command):      # 别处的写法就地换
+        if repoint(groups, SCRIPTS, command):      # 别处的写法就地换
             added.append(f"{name}（换路径）")
         groups[:] = [g for g in groups if g.get("hooks") != []]
         if has_hook([g.get("hooks", []) for g in groups], SCRIPTS, command):
@@ -385,22 +385,21 @@ def _hooks(path, host, python, apply):
     if apply:
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.bak-mhcore-{datetime.now():%Y%m%d-%H%M%S}"))
-        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", original=original)
     return f"{path}：加 {'、'.join(added)}"
 
 
 def _agy_hooks(path, python, apply):
     """把四个事件的钩子加进 agy 的 ~/.gemini/config/hooks.json（memory-harness 组）。"""
-    from ...synapse.hosts import has_hook, repoint, write
-    data = json.loads(path.read_text()) if path.exists() else {}
+    from ...synapse.hosts import has_hook, read_json_config, repoint, write
+    original, data = read_json_config(path)
     group = data.setdefault("memory-harness", {})
     script = shlex.quote(str(HERE / "hook.py"))
     added = []
     for name, (event, matcher) in AGY_EVENTS.items():
         entries = group.setdefault(name, [])
         cmd = f"{shlex.quote(python)} -I -S {script} agy {event}"
-        lists = [entries] if matcher is None else [g.get("hooks", []) for g in entries]
-        if repoint(lists, SCRIPTS, cmd):
+        if repoint([entries] if matcher is None else entries, SCRIPTS, cmd):
             added.append(f"{name}（换路径）")
         if matcher is not None:
             entries[:] = [g for g in entries if g.get("hooks") != []]
@@ -413,9 +412,18 @@ def _agy_hooks(path, python, apply):
         else:
             existing = [g for g in entries if has_hook([g.get("hooks", [])], SCRIPTS, cmd)]
             if existing:
-                if any(g.get("matcher") != matcher for g in existing):
-                    for g in existing:
-                        g["matcher"] = matcher
+                for g in existing:
+                    if name != "PreToolUse" or g.get("matcher") != "edit_file|write_file":
+                        continue
+                    # 旧版 matcher 只对内核钩子扩展，混在同组的别的钩子保留位置和条件。
+                    parts = []
+                    for h in g["hooks"]:
+                        match = matcher if has_hook([[h]], SCRIPTS, cmd) else g["matcher"]
+                        if not parts or parts[-1]["matcher"] != match:
+                            parts.append(dict(g, matcher=match, hooks=[]))
+                        parts[-1]["hooks"].append(h)
+                    i = entries.index(g)
+                    entries[i:i + 1] = parts
                     added.append(f"{name}（更新 matcher）")
                 continue
             entries.append({"matcher": matcher, "hooks": [handler]})
@@ -425,7 +433,7 @@ def _agy_hooks(path, python, apply):
     if apply:
         if path.exists():
             shutil.copy2(path, path.with_name(f"{path.name}.bak-mhcore-{datetime.now():%Y%m%d-%H%M%S}"))
-        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", original=original)
     return f"{path}：加 {'、'.join(added)}"
 
 

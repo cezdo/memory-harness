@@ -1,4 +1,4 @@
-"""调用接口：dsh（headless、web）、claude -p、codex exec 的接入与隔离（重构 A4，2026-10-17：单独一个文件夹）；DeepSeek 官方 API（X8，2026-11-25）。
+"""调用接口：dsh（headless、web）、claude -p、codex exec 的接入与隔离（重构，2026-10-17：单独一个文件夹）；DeepSeek 官方 API（2026-11-25）。
 
 每个调用只做一件事：给提示词，拿回文本和调用信息。宿主的适配和更新都在这里，换模型、宿主升级只动这里。
 具体用哪个模型、哪份提示词、叠哪些补丁，是各过程自己的 Operator 定义（observe 的在 mh/engram/observe/preview.py、deep_rough_read.py），不放在这里。
@@ -138,7 +138,7 @@ def catalog(model=None, path=None, days=CATALOG_DAYS, run=None):
 
 
 def _spec(init):
-    """记下构造参数（X7）：转给别的机器代跑时，那边照同样的参数构造同一个模型。"""
+    """记下构造参数：转给别的机器代跑时，那边照同样的参数构造同一个模型。"""
     def wrap(self, *a, **kw):
         self._spec = {"cls": type(self).__name__, "args": list(a), "kw": kw}
         init(self, *a, **kw)
@@ -240,7 +240,7 @@ class Codex:
             tools = {(e.get("item") or {}).get("id") for e in events
                      if (e.get("item") or {}).get("type") not in (None, "agent_message", "reasoning", "error", *self.allow)}
             if self.no_tools and tools:
-                raise RuntimeError(f"观察者调用了工具（{len(tools)} 次），结果作废")
+                raise RuntimeError(f"模型调用了工具（{len(tools)} 次），结果作废")
             usage = {}
             for e in events:                        # 每次请求的 token：输入、其中命中缓存的、输出（2026-10-31 起记）
                 for k, v in (e.get("usage") or {}).items() if e.get("type") == "turn.completed" else ():
@@ -278,7 +278,7 @@ class Codex:
             tools = {(e.get("item") or {}).get("id") for e in events
                      if (e.get("item") or {}).get("type") not in (None, "agent_message", "reasoning", "error", *self.allow)}
             if self.no_tools and tools:
-                raise RuntimeError(f"观察者调用了工具（{len(tools)} 次），结果作废")
+                raise RuntimeError(f"模型调用了工具（{len(tools)} 次），结果作废")
             total = {}
             for e in events:
                 for k, v in (e.get("usage") or {}).items() if e.get("type") == "turn.completed" else ():
@@ -329,7 +329,7 @@ class Dsh:
                 "usage": [e["usage"] for e in events if e.get("phase") == "step_end"]}
         meta.update(self._actual(session))
         if meta["steps"] > 1:             # 观察者不该用工具：用了就作废（只是执行检查，不改模型看到的内容）
-            raise RuntimeError(f"观察者调用了工具（{meta['steps']} 步），结果作废")
+            raise RuntimeError(f"模型调用了工具（{meta['steps']} 步），结果作废")
         return final, meta
 
     def _actual(self, session):
@@ -345,7 +345,7 @@ class Dsh:
 
 def _die_with_parent():
     """子进程里执行：父进程（常驻循环或命令行）退出时，内核给它发 SIGTERM，不留下占着端口的孤儿（Linux）。
-    别的平台没有这个调用，什么也不做：DshWeb（bwrap 沙箱）只跑在 Linux 上，迁到 macOS 后由另一台 Linux 上的服务提供（X2）。"""
+    别的平台没有这个调用，什么也不做：DshWeb（bwrap 沙箱）只跑在 Linux 上，迁到 macOS 后由另一台 Linux 上的服务提供。"""
     if not sys.platform.startswith("linux"):
         return
     ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)       # PR_SET_PDEATHSIG
@@ -508,7 +508,7 @@ class DshWeb(Dsh):
                         self._rpc("session/cancel", {"request": {"sessionId": sid}})
                     except Exception:
                         pass
-                    raise RuntimeError(f"观察者调用了工具 {[self._show(c) for c in bad]}（会话 {sid}），已取消，结果作废")
+                    raise RuntimeError(f"模型调用了工具 {[self._show(c) for c in bad]}（会话 {sid}），已取消，结果作废")
                 if "turn/end" in kinds:
                     break
                 if time.monotonic() - start > self.timeout:
@@ -532,7 +532,7 @@ class DshWeb(Dsh):
                     usage.append(u)
         steps = sum(1 for e in ev if e.get("type") == "step/end")
         if steps > 1 and not self.allow:
-            raise RuntimeError(f"观察者走了 {steps} 步（会话 {sid}），结果作废")
+            raise RuntimeError(f"模型走了 {steps} 步（会话 {sid}），结果作废")
         ctx = next((e["data"] for e in ev if e.get("type") == "request/context"), {})
         hdr = next((e["data"]["header"] for e in ev if e.get("type") == "request/header"), {})
         return final, {"model": self.model, "session": sid, "steps": steps, "usage": usage,
@@ -646,7 +646,7 @@ class Claude:
 
 
 class DeepSeek:
-    """DeepSeek 官方 API（X8，2026-11-25）：直接发 chat/completions，不加 system、不带工具，只有一条用户消息。
+    """DeepSeek 官方 API（2026-11-25）：直接发 chat/completions，不加 system、不带工具，只有一条用户消息。
     不经宿主，也就没有宿主的提示词和工具要隔离，在哪台机器上都能跑；密钥在 ~/.config/memory-harness/deepseek.key。
     官方价高峰（周一到周五 UTC 01–04、06–10，价格页 2026-11-25）翻倍，用户：调用都等谷价。wait() 告诉调用方现在能不能发，
     调用方在高峰里不发、当作还没到时间；__call__ 自己也拦一道（批次跑到一半跨进高峰），报环境错误。
@@ -700,7 +700,7 @@ class DeepSeek:
 
 LOCAL_CLI = (Codex, Claude, Dsh)      # 在本机起 CLI 子进程的（DshWeb 是 Dsh 的子类）：每个 node 进程 180–250M（2026-11-26 实测）
 MAX_CLI = int(INVOKE.get("max_cli", 4))   # 本机同时最多几个（2026-11-26：内存稀缺、时间不要紧）
-MIN_FREE_MB = int(INVOKE.get("min_free_mb", 2048))   # 第二个名额起，本机可用内存低于它就不放行（X9 2026-11-26）
+MIN_FREE_MB = int(INVOKE.get("min_free_mb", 2048))   # 第二个名额起，本机可用内存低于它就不放行（2026-11-26）
 POLL = 1.0
 
 

@@ -259,6 +259,91 @@ class Setup(unittest.TestCase):
                 self.assertIn(part, out)
             self.assertTrue((self.home / ".codex/hooks.json").exists())    # 钩子照装
 
+    def test_codex_preserves_field_comments_and_literal_hashes(self):
+        path = self.codex_config('[mcp_servers.mh]\n  command = "/old/#dir/python3"  # launcher\n'
+                                 'args = [  # arguments\n  "-m", "mh.synapse.old",  # module ]\n]  # end\n'
+                                 '[mcp_servers.mh.env]\nPYTHONPATH = """a#b\nc#d"""\t# checkout\n')
+        code, out = self.run_main("codex", "--apply")
+        self.assertEqual(code, 0, out)
+        text = path.read_text()
+        for comment in ("  # launcher", "# arguments", "# module ]", "  # end", "\t# checkout"):
+            self.assertEqual(text.count(comment), 1)
+        self.assertNotIn("#dir", text)
+        self.assertNotIn("#d", text)
+        self.assertEqual(self.run_main("codex", "--apply")[0], 0)
+        self.assertEqual(path.read_text(), text)
+
+    def test_codex_upgrade_keeps_custom_hook_conditions(self):
+        from .codex import install as ci
+        hooks = ci.configuration()["hooks"]
+        group = hooks["SessionStart"][0]
+        group["matcher"] = "resume"
+        group["hooks"][0].update(command="python3 -m mh.synapse.codex start", timeout=60)
+        hooks["Stop"] = [{"hooks": [{"command": "python3 -m mh.synapse.codex event"}]}]
+        target = self.home / ".codex"
+        target.mkdir(exist_ok=True)
+        path = target / "hooks.json"
+        path.write_text(json.dumps({"hooks": hooks}))
+        ci.install(target, mcp=False)
+        updated = json.loads(path.read_text())["hooks"]
+        self.assertEqual(updated["SessionStart"][0]["matcher"], "resume")
+        self.assertEqual(updated["SessionStart"][0]["hooks"][0]["timeout"], 60)
+        self.assertEqual(ci.updated_hooks(updated), updated)
+
+    def test_codex_removes_only_retired_event_handlers(self):
+        self.assertEqual(self.run_main("codex", "--apply")[0], 0)
+        path = self.home / ".codex/hooks.json"
+        data = json.loads(path.read_text())
+        old = {"type": "command", "command": "env PYTHONPATH=/old /usr/bin/python3 -m mh.synapse.codex event"}
+        other = dict(old, command="echo mh.synapse.codex event")
+        events = ("PostToolUse", "Stop", "SubagentStop", "PostCompact")
+        for event in events:
+            data["hooks"].setdefault(event, []).append({"matcher": "x", "hooks": [old, other]})
+        path.write_text(json.dumps(data))
+        code, out = self.run_main("codex", "--apply")
+        self.assertEqual(code, 0, out)
+        groups = json.loads(path.read_text())["hooks"]
+        for event in events:
+            self.assertEqual(groups[event], data["hooks"][event][:-1] + [{"matcher": "x", "hooks": [other]}])
+        before = path.read_bytes()
+        self.assertEqual(self.run_main("codex", "--apply")[0], 0)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_codex_detects_edit_between_read_and_replace(self):
+        path = self.codex_config('[mcp_servers.mh]\ncommand = "/old/python3"\nargs = ["-m", "mh.synapse.old"]\n')
+        edited = path.read_text() + '[editor]\nsaved = true\n'
+        copy = shutil.copy2
+        def save_after_backup(src, dst):
+            result = copy(src, dst)
+            if src == path:
+                path.write_text(edited)
+            return result
+        with patch.object(shutil, "copy2", side_effect=save_after_backup):
+            code, out = self.run_main("codex", "--apply")
+        self.assertEqual(code, 1, out)
+        self.assertIn("在安装期间已变", out)
+        self.assertEqual(path.read_text(), edited)
+        self.assertEqual(self.run_main("codex", "--apply")[0], 0)
+        self.assertTrue(tomllib.loads(path.read_text())["editor"]["saved"])
+
+    def test_concurrent_writers_keep_one_complete_update(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        path = self.home / "shared"
+        gate = Barrier(2)
+        def save(value):
+            original = hosts.read_config(path)
+            gate.wait(timeout=5)
+            try:
+                hosts.write(path, value, original=original)
+            except ValueError:
+                return None
+            return value
+        with ThreadPoolExecutor(2) as pool:
+            written = list(pool.map(save, ("first", "second")))
+        self.assertEqual(written.count(None), 1)
+        self.assertIn(path.read_text(), written)
+
     def test_other_servers_named_mh_are_kept(self):
         codex = self.codex_config('[mcp_servers.mh]\nurl = "https://example.org/mcp"\n')
         claude = self.home / ".claude.json"
@@ -379,7 +464,7 @@ class Setup(unittest.TestCase):
     def test_command_that_cannot_start_is_noticed(self):
         self.run_main("claude", "codex", "--apply")
         config, server = self.home / ".codex/config.toml", self.home / ".claude.json"
-        config.write_text(config.read_text().replace(f'command = "{hosts.python()}"', 'command = "/gone/python3"'))
+        config.write_text(config.read_text().replace(f'"{hosts.python()}"', '"/gone/python3"'))   # 装了 relay 时解释器在 args 里
         server.write_text(server.read_text().replace(hosts.python(), "/gone/python3"))
         self.assertTrue(setup.plan("claude", self.home))
         self.assertTrue(setup.plan("codex", self.home))
@@ -478,6 +563,26 @@ class Setup(unittest.TestCase):
                for g in self.json_at(".claude/settings.json")["hooks"]["SessionStart"]]
         new = setup.claude_hook("mh inject", "inject")
         self.assertEqual(got, [("startup", [(new, 12)]), ("resume", [(new, None)]), ("clear", [("my-own-hook", None)])])
+
+    def test_grouped_kernel_hooks_keep_conditions_order_and_timeouts(self):
+        path = self.home / ".claude/settings.json"
+        cmd = f'/usr/bin/python3 -I -S "{elevate.HERE}/hook.py" claude pre'
+        def guard(timeout):
+            return {"type": "command", "command": cmd, "timeout": timeout}
+        other = {"type": "command", "command": "custom"}
+        data = {"hooks": {"PreToolUse": [
+            {"matcher": "Edit", "hooks": [guard(5), other, guard(12)]},
+            {"matcher": "Write", "hooks": [guard(12)]},
+            {"matcher": "Edit", "hooks": [guard(5)]}]}}
+        path.write_text(json.dumps(data))
+        self.assertEqual(self.run_main("claude", "--apply")[0], 0)
+        groups = json.loads(path.read_text())["hooks"]["PreToolUse"]
+        self.assertEqual([(g["matcher"], [h.get("timeout") for h in g["hooks"]]) for g in groups],
+                         [("Edit", [5, None, 12]), ("Write", [12])])
+        self.assertEqual(groups[0]["hooks"][1], other)
+        before = path.read_bytes()
+        self.assertEqual(self.run_main("claude", "--apply")[0], 0)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_launcher_with_own_source_name_is_kept(self):
         entry = {"command": "env", "args": ["MH_HOST=laptop", "/usr/bin/python3", "-m", "mh.synapse.pull.mcp"]}

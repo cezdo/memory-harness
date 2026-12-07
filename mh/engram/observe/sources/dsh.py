@@ -10,35 +10,38 @@ from ...store import HOME
 LIVE = True                     # 宿主还在往里写：末轮等会话告一段落再收（sources 的说明）
 ROOT = Path.home() / ".dsh/sessions"
 SELF_ROOT = HOME / "dsh-self-home/sessions"   # self 工作区的会话（2026-11-08，design/rhythm/self）：独立 DSH_HOME，由 hosts/dsh.py 照代码重写
-_RANK = {"session.v4.jsonl.zstd": 4, "session.v3.jsonl.zstd": 3, "session.jsonl.zstd": 1}
+VERSIONS = {"session.v4.jsonl.zstd": 4, "session.v3.jsonl.zstd": 3, "session.jsonl.zstd": 1}
 SWITCHES = ("no-observe", "do-observe")
 
 
-def _files(root):
+def _files(root, include_unknown):
     """每个会话目录只取最高版本的日志；旧版本是迁移前的副本。"""
     for d in sorted(p for p in root.glob("*/*") if p.is_dir()):
-        logs = [p for p in d.iterdir() if p.name in _RANK]
+        logs = [p for p in d.iterdir() if p.name in VERSIONS]
         if logs:
-            yield max(logs, key=lambda p: _RANK[p.name])
+            yield max(logs, key=lambda p: VERSIONS[p.name])
+        elif include_unknown:
+            yield from sorted(d.glob("session*.jsonl.zstd"))[:1]
 
 
-def files():
-    yield from _files(ROOT)
-    yield from _files(SELF_ROOT)
+def files(*, include_unknown=False):
+    yield from _files(ROOT, include_unknown)
+    yield from _files(SELF_ROOT, include_unknown)
 
 
 def _iso(ms):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat() if ms else ""
 
 
-def _events(path):
-    # 正在写入的文件尾帧可能不完整：zstd 返回非零，但已解出的完整行照常使用
-    out = subprocess.run(["zstd", "-d", "-c", "--", str(path)], capture_output=True).stdout
-    for line in out.decode("utf-8", errors="replace").splitlines():
+def _events(path, *, strict=False):
+    # 采集容许正在写入的尾帧。清理据此决定整个目录能否删除，必须能完整解压和解析。
+    out = subprocess.run(["zstd", "-d", "-c", "--", str(path)], capture_output=True, check=strict).stdout
+    for line in out.decode("utf-8", errors="strict" if strict else "replace").splitlines():
         try:
             yield json.loads(line)
         except json.JSONDecodeError:
-            continue
+            if strict:
+                raise
 
 
 def _texts(content, kind):
@@ -46,10 +49,11 @@ def _texts(content, kind):
             if isinstance(b, dict) and b.get("type") == kind and isinstance(b.get("text"), str) and b["text"].strip()]
 
 
-def parse(path):
+def parse(path, *, strict=False):
     session = Session("dsh", path.parent.name, str(path))
     turns, cur, texts, waiting = [], None, [], []
     active_model = ""
+    recorded_id = None
 
     def close(closed):
         if cur is None:
@@ -62,11 +66,14 @@ def parse(path):
         turns.extend(waiting)
         waiting.clear()
 
-    for e in _events(path):
+    for e in _events(path, strict=strict):
         t, d = e.get("type"), e.get("data") or {}
         seq = e.get("seq")
         if t == "session":
-            session.session = e.get("id") or session.session
+            recorded_id = e.get("id")
+            session.session = recorded_id or session.session
+            if e.get("parentSession") or e.get("delegationDepth", 0):
+                session.kind = "subagent"
             session.cwd = e.get("cwd", "")
             session.started = _iso(e.get("createdAt"))
         elif t == "subagent/descriptor":
@@ -122,4 +129,6 @@ def parse(path):
             cur.address["seq"][1] = seq
     close(False)
     turns.extend(waiting)
+    if strict and not recorded_id:
+        raise ValueError(f"dsh 日志缺少会话头的 id：{path}")
     return session, turns

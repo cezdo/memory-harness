@@ -1,5 +1,5 @@
 """新库上的检查：三条不变量、字段取值、覆盖。只列事件和计数，不打分（只写一份快照文件）。
-在 Engram 这一层（重构 A10）：不变量只看存储；覆盖要问各过程，按它们的对外接口查，不认过程内部的步骤。
+在 Engram 这一层（重构）：不变量只看存储；覆盖要问各过程，按它们的对外接口查，不认过程内部的步骤。
 
 1. 原文只追加：轮次的 ID 是内容哈希，复算对不上就是原文被改过；turn 要指向存在的原文。
 2. 派生物带来源：每条 Claim 出生于一次成功的 act，act 的 Operator 已登记；引用（event 的轮次、记录的 refs、
@@ -331,7 +331,7 @@ def coverage(conn):
     read = consumed(conn, "form")
     unread = collections.Counter()
     waiting, withdrawn = 0, []
-    for x in observe.iter_frame(conn, withdrawn=withdrawn):      # 逐条看，不把全库 E 攒成表（X9）
+    for x in observe.iter_frame(conn, withdrawn=withdrawn):      # 逐条看，不把全库 E 攒成表
         if x["id"] not in read:
             if x.get("step") == "correct":       # 纠正写的：等修订提示被用到才进 form（lazy），不是静默丢失
                 waiting += 1

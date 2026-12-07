@@ -1,9 +1,9 @@
 """form：event → 会话记录 → 会话入口 → 话题线（design/engram/form/设计.md）。模型只管语义，其余都是程序。
 
-三步，每步一次模型调用（B2，2026-10-18 定下；实验 tmp/logical-session/、tmp/form-attach/）：
+三步，每步一次模型调用（2026-10-18 定下）：
 - ① pack（pack.py）：一个会话（一个单位）的全部 E，加上每轮写进的文件 → 会话记录（名字、主题、陈述）。陈述存 form_record
   （kind = session，出生于 pack 的 act），来源是 E。先按物理会话，不切逻辑会话。
-- ①′ 归纳（induce.py，G6 2026-10-29）：pack 写出的陈述 → 陈述之上的陈述（现在只归纳排查），也存 form_record
+- ①′ 归纳（induce.py，2026-10-29）：pack 写出的陈述 → 陈述之上的陈述（现在只归纳排查），也存 form_record
   （出生于 induce 的 act），来源是陈述（refs.form_record）；被归纳的陈述降半级，不在会话记录的主列里，句柄不变、可以直达。
   只给现行 pack 提示词写出的单位做（旧的不全量补）；失败不挡起名、挂线。
 - ② label（label.py）：会话记录 → 会话入口（名字、停在、模型写的索引词），存 session_entry。程序补的词、别名是缓存，读时重算。
@@ -26,6 +26,7 @@ import collections
 import functools
 import concurrent.futures
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -51,27 +52,27 @@ CURRENT = {"pack": ("sol62-low", "pack-v0.9.5"), # v0.9.5：末尾留视角段�
                                                # v0.9.4：写进文件的细节合并掉，结论（选了什么、为什么、关键数值）留在陈述里（用户 11-04）
                                                # v0.9.3：「」只括专名和照引的原话，概念、说法、讨论的主题不括（用户 11-04）
                                                # v0.9.2：陈述写到能用、展开只为查证；一件事 = 读的人会一起用的东西，写细不拆；去掉来源上限（依据哪几条改由程序对）；
-                                               # 示例一轮一条写全；不给判断加“当时”，只有会话最后定下又没验证的结论才说明（G6，2026-11-04，tmp/expand-why/）
-                                               # v0.7：排查里被推翻的猜测也落在陈述上，下一步归纳（G6，2026-10-29）   # v0.3：结构标记写『引用：』『文件：』（2026-10-22，用户看过样本）；
+                                               # 示例一轮一条写全；不给判断加“当时”，只有会话最后定下又没验证的结论才说明（2026-11-04）
+                                               # v0.7：排查里被推翻的猜测也落在陈述上，下一步归纳（2026-10-29）   # v0.3：结构标记写『引用：』『文件：』（2026-10-22，用户看过样本）；
                                                # v0.4：一条一事、来源一页以内、两页要同一段、不写范围，程序检查不合规的重写一次（2026-10-27）
                                                # v0.5：上限不是为了少记，装不下就多写一条，不因此略去（v0.4 离线重跑略去的 E 从 51 涨到 594）；
                                                # 检查 v2 加覆盖：用户的话不略去，略去超过一成的重写
-           "induce": ("sol62-low", "induce-v0.1"),               # 归纳：只归纳排查，一句话只说查什么、落在哪（G6，2026-10-29）
+           "induce": ("sol62-low", "induce-v0.1"),               # 归纳：只归纳排查，一句话只说查什么、落在哪（2026-10-29）
            "label": ("sol62-low", "label-v0.2"),
-           "attach": ("sol62-low", "attach-v0.3"),               # 有骨架的工作区（v0.3：判据是以后能不能找到，目标只是线索，2026-10-24 L44）
+           "attach": ("sol62-low", "attach-v0.3"),               # 有骨架的工作区（v0.3：判据是以后能不能找到，目标只是线索，2026-10-24）
            "attach_lines": ("sol62-low", "attach-lines-v0.3"),   # 没骨架的工作区：只有线（同上；v0.2：已有的入口可能比新文件夹晚，2026-10-19）
            "restate": ("sol62-low", "restate-v0.1"),             # 修订提示：只改写依据那几条 E 的陈述（2026-10-21）
-           "structure": ("sol62-low", "structure-v0.1")}         # 会话结构：问题—决定（D4，用户 2026-11-05：跟着 form 做，relive 超窗先给它）
+           "structure": ("sol62-low", "structure-v0.1")}         # 会话结构：问题—决定（用户 2026-11-05：跟着 form 做，relive 超窗先给它）
 VIEW_PACK = "pack-view-v0.1"                                   # 带视角的来源（instance.VIEWS）pack 时接在提示词末尾的要求；它的摘要进 pack 的 Operator（window_params）
 STEP_OF = {"attach_lines": "attach"}                           # act 里记的 step
 MODELS = {"sol62-low": lambda: invoke.whole(Codex("gpt-6.2-sol", "low"))}   # 2026-11-27 换 6.2；之前定义名 sol-low 是 6.1：定义名带版本，模型不在 Operator 名里
 DESC = {"sol62-low": "gpt-6.2-sol low（经 codex exec）"}          # 环境里“现在回看的我”
 MAX_FAILURES = 3
 REWRITES = 1             # pack 检查出不合规的陈述，带着问题当场重写几次（2026-10-27：最多一次，不循环；还不合规的照样入库，记在 meta）
-IDLE = 3600              # 下限：会话最后一轮开始后这么久没有新的一轮。实际按 observe.idle（claude 65 分钟、其余 125 分钟）判，不早于 observe 预览的时刻（J1、J8，2026-10-27）；
+IDLE = 3600              # 下限：会话最后一轮开始后这么久没有新的一轮。实际按 observe.idle（claude 65 分钟、其余 125 分钟）判，不早于 observe 预览的时刻（2026-10-27）；
                          # 这一项在 Operator 的参数里，不删，免得改了就登记新 Operator
 MAX_CHARS = 40000        # 一个单位的 E 最多这么多字，超过按轮切开
-LINE_SHARE = 0.2         # 线的索引词：至少这么多比例（且至少两个）的子入口都有的组（2026-10-24，L44：取全集时 69 个话题攒了 210 组、41% 的挂线候选里有它）
+LINE_SHARE = 0.2         # 线的索引词：至少这么多比例（且至少两个）的子入口都有的组（2026-10-24：取全集时 69 个话题攒了 210 组、41% 的挂线候选里有它）
 NEW_SCALES = ("turns", "segment")     # 新做法读出的 E（一轮或多轮）；segment 是 2026-10-17 上线当天的写法
 
 
@@ -179,7 +180,7 @@ def _by_pack(conn, r):
 
 def redo_requests(conn):
     """给 form 的申请 → 会话：{(来源, 会话): [申请…]}（按编号排）。被质疑的陈述（form_record）从写它的 pack 推出会话，
-    E 从它的轮次推出。现在只认这两种：都从 pack 起整段重做（C1，2026-10-19）。
+    E 从它的轮次推出。现在只认这两种：都从 pack 起整段重做（2026-10-19）。
     observe 写来的修订提示（E 被取代、不成立、撤下、恢复）是 lazy 的：基于那些 E 的陈述被用到（revision_due）才认领，
     认领以后按 REVISE 做；不等用到就认会马上整段重做（2026-10-21）。"""
     out = collections.defaultdict(list)
@@ -204,7 +205,7 @@ def redo_requests(conn):
 def history(conn):
     """ok        {(step, 单位): act}：成功的那次（同一单位同一步以最后一次成功为准）；
     fails     {(step, 单位, Operator): {timeout | content_error: 次数}}，环境错误不算；只数最近一次成功之后的（旧的成功
-              不代表这次重做会成功，成功之前的失败也不该挡住之后的重做；G9，2026-10-30）；
+              不代表这次重做会成功，成功之前的失败也不该挡住之后的重做；2026-10-30）；
     last      {(step, 单位): 最近一次 act}，下一次以它为前身；
     packed    已经整理进会话记录的 E。单位 = (来源, 会话, 第一条 E)。
     empty     最后一次成功的 pack 整理出“无”的单位（没有陈述，不写会话入口）；
@@ -494,10 +495,10 @@ def entries(conn, h=None):
     place, review = {}, {}
     for r in conn.execute("SELECT entry, line, why FROM attachment ORDER BY id"):
         place[r["entry"]] = r["line"]
-        review[r["entry"]] = r["why"] if (r["why"] or "").startswith("待审视：") else ""     # 最后一次挂线还标着待审视的（J6）
+        review[r["entry"]] = r["why"] if (r["why"] or "").startswith("待审视：") else ""     # 最后一次挂线还标着待审视的
     ws = {(r["source"], r["session"]): st.session_workspace(r["source"], r["session"], r["cwd"])
           for r in conn.execute("SELECT source, session, cwd FROM session_detail")}
-    off = observe.hidden_sessions(conn)      # 关着观察的会话读不到（J5，2026-10-27）；暂停的来源同样（2026-11-11）
+    off = observe.hidden_sessions(conn)      # 关着观察的会话读不到（2026-10-27）；暂停的来源同样（2026-11-11）
     latest = {}
     for f in conn.execute("SELECT * FROM session_entry ORDER BY id"):
         if (f["source"], f["session"]) not in off:
@@ -528,7 +529,7 @@ def entries(conn, h=None):
 
 def line_words(pool, line):
     """线的索引词由程序从子会话入口合成：线名一组，再加足够多子会话入口都有的组（归一后的词有交集算同一组）：
-    至少两个、且至少 LINE_SHARE 的子入口。只要两个就收的话，成员越多并集越大、越常进候选、挂进来的越多（L44）。"""
+    至少两个、且至少 LINE_SHARE 的子入口。只要两个就收的话，成员越多并集越大、越常进候选、挂进来的越多。"""
     groups = []
     kids = [e for e in pool.values() if e["parent"] == line and e["kind"] == "entry"]
     need = max(2, math.ceil(LINE_SHARE * len(kids)))
@@ -879,7 +880,7 @@ def _unit_of(conn, act):
     return tuple(json.loads(conn.execute("SELECT window FROM act_detail WHERE occurrence=?", (act,)).fetchone()[0])["unit"])
 
 
-LEVELS = ("statement", "entry", "attach", "unit")   # 申请写明问题在哪一级（2026-10-27，J2）
+LEVELS = ("statement", "entry", "attach", "unit")   # 申请写明问题在哪一级（2026-10-27）
 # 问题在这一级，哪几步的旧结果不再算数、要重做：陈述级和单位级从 pack 起（陈述级的入口和挂线由程序沿用，单位级起名、挂线从头来），
 # 入口级只重做 label（陈述留着，挂线沿用），挂线级只重做 attach（陈述、入口留着）。一级的问题不越到下一级。
 REDO_STEPS = {"statement": ("pack", "label", "attach"), "unit": ("pack", "label", "attach"), "hint": ("pack", "label", "attach"),
@@ -930,7 +931,7 @@ REPACK_MAX = 1          # 同一段会话 form 自己写的重做申请最多几
 
 def auto_repack(conn, log=sys.stderr):
     """pack 的检查（pack.check）重写一次后仍不合规、入了库的陈述（软的问题不算），form 给自己写重做申请（request_repack，陈述级，入口和挂线沿用）。
-    每段会话最多 REPACK_MAX 张（J4，2026-10-27）：重做是整段 pack，再违规也可能；超过的不再自动重做，由 `mh check` 列出、主会话定。
+    每段会话最多 REPACK_MAX 张（2026-10-27）：重做是整段 pack，再违规也可能；超过的不再自动重做，由 `mh check` 列出、主会话定。
     只看每个单位最后一次成功的 pack（重做掉的不看）；已经有没认领的申请的不重复写。返回写了几张。"""
     h = history(conn)
     asked = collections.defaultdict(list)
@@ -1129,7 +1130,7 @@ CROSS_MIN = 3          # 碰过别的工作区几处路径，那个工作区的�
 
 def crossed(conn, u):
     """这段会话工具调用里碰过的路径按具体项目工作区数（不分读写，observe.touches；家目录和系统路径不算）。2026-10-26：在别的项目的目录开、
-    做本仓的事的会话，候选只有那个项目的线（runbook M2：会话挂到目标所属的项目，不按在哪个目录开的）。"""
+    做本仓的事的会话，候选只有那个项目的线（M2：会话挂到目标所属的项目，不按在哪个目录开的）。"""
     from ..observe.written_files import touches
     s = conn.execute("SELECT file, cwd FROM session_detail WHERE source=? AND session=?", tuple(u["unit"][:2])).fetchone()
     if not s:
@@ -1246,7 +1247,7 @@ def store_attach(conn, op_id, u, label_act, step, text, ns, picks, count, the_po
         elif ns and name is None and the_pool[target]["parent"] != node:
             path_of = {n["id"]: p for p, n in ns.items()}
             up = path_of.get(the_pool[target]["parent"])
-            if up is not None and (up == "" or path_of[node].startswith(up + "/")):   # 选的节点比线深（L18，10-30）：节点以线为准
+            if up is not None and (up == "" or path_of[node].startswith(up + "/")):   # 选的节点比线深（10-30）：节点以线为准
                 meta["node_from_line"], node = node, the_pool[target]["parent"]
             else:
                 error = f"content_error: {target} 没挂在节点 {node} 下"
@@ -1475,12 +1476,12 @@ def _label_ready(conn, h, unit, workspace, ops, packed_units):
     return not any(_blocks_label(conn, h, x, workspace, ops) for x in before)
 
 
-def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stderr, models=None, now=None, corpus=None):
+def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stderr, models=None, now=None, corpus=None, retrying=False):
     """跑一批（rhythm 调它）：最多 limit 个单位。pack、label 可以并行（模型调用并行，库只在主线程里写）；attach 按时间顺序一个个来。
     返回 (处理了几件, 环境错误几次)；有环境错误时这一批提前结束。"""
     mods = models or {step: MODELS[name]() for step, (name, _) in CURRENT.items()}
     ops = {step: operator(conn, step)[0] for step in CURRENT}
-    conn.commit()                       # 登记完就提交：没活干时不能带着写事务回去休眠（A14 撞锁）
+    conn.commit()                       # 登记完就提交：没活干时不能带着写事务回去休眠（撞锁）
     done, env = restate(conn, models=mods, log=log, limit=limit) if session is None else (0, 0)   # 修订提示：只改写那几条陈述
     if env:
         return done, env
@@ -1492,15 +1493,26 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
 
     def parallel(jobs, store_one, tag):
         nonlocal done, env
-        with concurrent.futures.ThreadPoolExecutor(max(1, workers)) as pool_:
-            futures = {(pool_.submit(j["call"]) if "call" in j else pool_.submit(_call, mods[j["step"]], j["text"])): j for j in jobs}
-            for fu in concurrent.futures.as_completed(futures):
-                j = futures[fu]
-                output, meta, error = fu.result()
-                state = store_one(j, output, meta, error)
-                env += state.startswith("env_error")
-                done += 1
-                print(f"[{tag}] {j['u']['unit'][1][:12]}：{state}", file=log, flush=True)
+        capacity = max(1, workers)
+        slots = 1 if retrying else capacity
+        waiting = iter(jobs)
+        pending = {}
+        with concurrent.futures.ThreadPoolExecutor(capacity) as pool:
+            while True:
+                if not env:
+                    for j in itertools.islice(waiting, slots - len(pending)):
+                        f = pool.submit(j["call"]) if "call" in j else pool.submit(_call, mods[j["step"]], j["text"])
+                        pending[f] = j
+                if not pending:
+                    break
+                finished, _ = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+                for f in finished:
+                    j = pending.pop(f)
+                    state = store_one(j, *f.result())
+                    env += state.startswith("env_error")
+                    done += 1
+                    print(f"[{tag}] {j['u']['unit'][1][:12]}：{state}", file=log, flush=True)
+                slots = capacity
 
     # ① pack
     jobs = []
@@ -1578,7 +1590,7 @@ def run(conn, limit=10, workers=4, session=None, cause="new_text", log=sys.stder
             break                                                      # 这次没挂上：后面的等下一批
     if env:
         return done, env
-    # ④ 会话结构：现行 pack 写的、relive 过的旧话题；陈述变了才重做（D4，2026-11-05）；失败不挡别的
+    # ④ 会话结构：现行 pack 写的、relive 过的旧话题；陈述变了才重做（2026-11-05）；失败不挡别的
     jobs = []
     for j in structure_todo(conn, h, ops, session)[:limit]:
         jobs.append({**j, "u": j, "step": "structure", "text": build_structure(conn, j)})
@@ -1658,7 +1670,7 @@ def feedback_attach(conn, operator_id, entry_id, reason, line=None, new_line=Non
     """挂线的反馈（主会话直写，2026-10-20 第一次用在 Synapse 换库的两段会话上）：把一个会话入口改挂到已有的线 line（L 编号），
     或者新起一条线 new_line（名字），有骨架的工作区要给节点 node（k-…）。一次 form 的 act（step = feedback，cause = manual），
     新写一条挂线（同一个入口以最后一条为准），原来的挂线留着。线的工作区按这段会话的工作区（st.session_workspace）。返回挂到的线编号。
-    2026-10-24（L44 按索引粗分）：workspace 把新线建在目标所属的项目（不按在哪个目录开的）；parent_line 让新线挂在一条线下面
+    2026-10-24（按索引粗分）：workspace 把新线建在目标所属的项目（不按在哪个目录开的）；parent_line 让新线挂在一条线下面
     （中间层，不占骨架节点）；from_ 是新线接替的旧线（搬线：C 的引用、旧句柄顺着 from 找到现在的线），和它们重名不算重名。"""
     f = conn.execute("SELECT * FROM session_entry WHERE id=?", (entry_id,)).fetchone()
     if f is None:
@@ -1703,7 +1715,7 @@ def feedback_attach(conn, operator_id, entry_id, reason, line=None, new_line=Non
 
 
 def feedback_line(conn, operator_id, name, reason, workspace, node=None, parent_line=None, from_=(), holder="我"):
-    """只建一条线的反馈（2026-10-24，L44 按索引粗分）：中间层的线下面先没有话题，只挂子线。有骨架的工作区给节点 node（k-…）
+    """只建一条线的反馈（2026-10-24 按索引粗分）：中间层的线下面先没有话题，只挂子线。有骨架的工作区给节点 node（k-…）
     或父线 parent_line（L…），二者给一个；from_ 是它接替的旧线。一次 form 的 act（step = feedback，cause = manual）。返回线编号。"""
     if not reason.strip() or not name.strip():
         raise ValueError("建线的反馈要给名字和理由")
@@ -1755,7 +1767,7 @@ def feedback(conn, operator_id, handle, reason, name=None, topic=None, stops=Non
 
 def redo(conn):
     """待重做清单：当前 Operator 下最近一次成功之后失败满次数的单位（从没成功过的，和旧的成功过、后来重做又失败满次数的，
-    G9 2026-10-30：后者原来漏列，循环跳过它、清单里又没有）。[(步骤, 单位, {失败种类: 次数})]"""
+    2026-10-30：后者原来漏列，循环跳过它、清单里又没有）。[(步骤, 单位, {失败种类: 次数})]"""
     h = history(conn)
     ops = {operator(conn, step)[0] for step in CURRENT}
     return [(step, unit, dict(c)) for (step, unit, op), c in h.fails.items()

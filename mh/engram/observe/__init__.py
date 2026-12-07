@@ -1,6 +1,6 @@
 """observe：原话 → turn → event（design/engram/observe/设计.md）。模型只管语义，其余都是程序。
 
-先预览再观察（2026-10-17，实验 tmp/observe-e3/、tmp/observe-e4/）：
+先预览再观察（2026-10-17）：
 - 预览（preview.py，Opus）：一个会话里还没预览的、已经结束的轮次，只给用户的话和每轮统计，把轮次分成几组（每组一轮或多轮）、
   每组定读法（精读、粗读、不读）。分组和读法存在预览 act 的 meta["reads"] 里（2026-10-17 上线时叫 segments，旧的照读）。
   什么时候预览：会话最后一轮开始后 IDLE 秒没有新的一轮（告一段落，按宿主分），整段一次预览，轮数不设上限（2026-10-19）。
@@ -28,6 +28,7 @@
 import collections
 import concurrent.futures
 import hashlib
+import itertools
 import json
 import sys
 import types
@@ -45,14 +46,15 @@ from .label import USER_NAME
 
 PROMPTS = Path(__file__).parent / "prompts"
 # 当前的做法：步骤 → (模型定义, 提示词)，只在这里定义。提示词版本从 0.1 起：大改动加前面的数，小改动加后面的数（2026-10-17）
-CURRENT = {"preview": ("sol62", "preview-v0.6"),   # 2026-11-27 Sol 换 6.2（直接换）；2026-10-20 起 6.1 Sol low（定义名 sol），对照 tmp/preview-sonnet/
+CURRENT = {"preview": ("sol62", "preview-v0.6"),   # 2026-11-27 Sol 换 6.2（直接换）；2026-10-20 起 6.1 Sol low（定义名 sol）
            # 精读、粗读缺省走 codex（2026-12-01）；实例配置 [observe].deep_model、rough_model 换模型定义
            "deep": (instance.READ_MODELS.get("deep", "terra-codex-deep"), "deep-rough-read-v0.2"),
            "rough": (instance.READ_MODELS.get("rough", "luna-codex-rough"), "rough-read-v0.2")}    # v0.2（10-26）：原话不是中文的，提法照原文写进「」
 MODELS = {**preview.MODELS, **deep_rough_read.MODELS}
 # 预览可以用的模型，按额度轮着用（2026-10-20：有程序兜底，Sol、Sonnet 效果差不多）。先后由节律按额度给（rhythm.pick），
 # 不给时用 CURRENT 里的；一个环境错误就换下一个。各自是一个 Operator，同一个提示词。
-POOL = {"preview": ("sol62", "sonnet")}
+# 缺省只有 Codex（2026-12-03：公开版全部缺省 Codex）；实例配置 [observe].preview_pool 加 Sonnet，不认识的名字不用
+POOL = {"preview": tuple(n for n in instance.PREVIEW_POOL if n in MODELS) or ("sol62",)}
 MAX_FAILURES = 3
 # 预览的窗口（2026-10-17）：决定预览一次看哪些轮，是 observe 的参数，计入预览的 Operator，不是节律的参数。
 # 会话最后一轮开始后这么久没有新的一轮，就算告一段落，可以预览；按宿主分，尽量一次读完、少重复读。时长和采集收末轮共用
@@ -217,7 +219,7 @@ def unwatched(conn, states=None, sessions=None):
     """工作区默认不观察的会话：{(来源, 会话)}（实例配置 [connect].unwatched，2026-11-07；家目录挂不回具体工作区的会话，2026-11-19）。
     和 /no-observe 一样作用于 observe 的全流程：不预览、不读；已经产出的 E 不动（规则只管以后）。会话里显式的 /do-observe 压过它（临时要看时用）。
     按会话的路径认（instance.under 的通配符，2026-11-14 起；之前按工作区名），worktree 先算回所在仓库（store.unworktree：
-    mh 自己的 tmp/worktrees/<任务> 不算 tmp）。states：调用方已经算过的 switch.states。sessions：只问这几段会话（{(来源, 会话)}），
+    mh 自己的 不算 tmp）。states：调用方已经算过的 switch.states。sessions：只问这几段会话（{(来源, 会话)}），
     调用方只关心少数几段时（shiori.pending）不必把家目录会话的原始记录全读一遍。"""
     skip, paused = instance.UNWATCHED, instance.PAUSE_SOURCES
     on = {k for k, v in (switch.states(conn) if states is None else states).items() if v == "on"}
@@ -241,7 +243,7 @@ def writing(conn, now=None):
 
 def ready_context(conn, now=None):
     """ready 要的全库部分：观察历史、开关、不观察的会话、还在写的会话。一圈里按会话调 ready 很多次的（run 的预览）
-    先算一次传进去（X9 2026-11-26：每段活跃会话各算一遍，一次 0.13 秒）。"""
+    先算一次传进去（2026-11-26：每段活跃会话各算一遍，一次 0.13 秒）。"""
     off = switch.states(conn)
     return {"history": history(conn), "off": off, "skip": unwatched(conn, off), "writing": writing(conn, now)}
 
@@ -362,7 +364,7 @@ def store_preview(conn, op_id, rows, text, output, meta, error, last, cause="new
     return f"{len(groups)} 组（精读 {n['精读']}、粗读 {n['粗读']}、不读 {n['不读']}）"
 
 
-# ---- 快道（runbook I7，2026-10-25 上线，2026-11-06 撤）----
+# ---- 快道（2026-10-25 上线，2026-11-06 撤）----
 # 快道在会话告一段落之前按写窗口封窗粗读；用户 11-06：快不该放在 SSD 层，连同 /do-observe 的读掉尾巴、“我”的 observe-now 一起撤。
 # 下面只留消费的一侧，接住库里已经读出的快道 E：之后照常预览，判粗读的不再读（快道 E 就是终稿），判精读的读完后快道 E 退场，
 # 判不读的快道 E 收回（留在库里作备份）。
@@ -422,7 +424,7 @@ def fast_retired(conn):
 
 
 def group_parts(conn, h, fast, ops, outcomes=("ok",)):
-    """预览定下的每一组怎么读、读到哪了，只在这里推（2026-10-27，J3：to_read 和 progress 各推一遍，一分叉就出永远待观测）：
+    """预览定下的每一组怎么读、读到哪了，只在这里推（2026-10-27：to_read 和 progress 各推一遍，一分叉就出永远待观测）：
     [(预览 act, 预览的结果, 这一组, 步骤 | None, 这一段, 状态)]。粗读的组先去掉快道读过的轮、再按写窗口切开，一段一行；
     状态：not_read（预览定了不读）、read、filtered、failed（当前 Operator 下失败满次数）、to_read。outcomes：算哪些预览。"""
     marks = ",".join("?" * len(outcomes))
@@ -672,7 +674,7 @@ def correction_targets(conn, rid, eids):
 
 
 def correct(conn, models=None, log=sys.stderr, cause="request", limit=10):
-    """按点名申请纠正（C1b）：给 observe 的、还没处理完的点名申请，每张按 E 出生的窗口分组，一组一次调用（correct-v0.1，模型沿用
+    """按点名申请纠正：给 observe 的、还没处理完的点名申请，每张按 E 出生的窗口分组，一组一次调用（correct-v0.1，模型沿用
     那一步的）。会话关着观察的跳过，申请留着；失败按（窗口、Operator）计，满次数的不再试，申请留着记为 failed。
     改正的 E 写取代，不成立的记在 act 的 meta.invalid；form 读过的旧 E 给 form 写修订提示。返回 (处理了几组, 环境错误几次)。"""
     obs = dict(models) if models else {}
@@ -851,13 +853,49 @@ def queue(conn, op_id, session=None, now=None, reobserve=True):
     return sorted(out.values(), key=lambda x: x[0])           # 稳定排序：同一条标记里的保持从新往旧
 
 
+def _calls(pool, jobs, workers, retrying):
+    """有空位才取下一件。环境错误后只收回已派的调用；重试先派一件。取任务和交回结果都在主线程。"""
+    jobs = iter(jobs)
+    pending = {}
+    capacity = 1 if retrying else max(1, workers)
+    stopped = False
+    prepare_error = None
+    while True:
+        if not stopped:
+            try:
+                for model, text, context in itertools.islice(jobs, capacity - len(pending)):
+                    pending[pool.submit(_call, model, text)] = (context, text)
+            except Exception as exc:
+                # 后一组的原件读不了，也要先交回已经发出去的调用。
+                prepare_error, stopped = exc, True
+        if not pending:
+            break
+        finished, _ = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+        for future in finished:
+            context, text = pending.pop(future)
+            output, meta, error = future.result()
+            if error and outcome(error)[0] == "env_error":
+                stopped = True
+            yield context, text, output, meta, error
+        capacity = max(1, workers)
+    if prepare_error is not None:
+        raise prepare_error
+
+
+def _read_jobs(conn, groups, models):
+    for pid, group, step in groups:
+        model = models[step]
+        tables, mask, text = build_read(conn, group, step, model)
+        yield model, text, (pid, group, step, tables, mask)
+
+
 def run(conn, limit=10, workers=8, preview_workers=2, session=None, cause="new_text", log=sys.stderr, models=None, now=None,
-        reobserve=True, order=None):
+        reobserve=True, order=None, retrying=False):
     """跑一批（rhythm 调它）：先预览最多 limit 段会话（按 queue 先到先得；一段会话的窗口接着预览完），然后观察预览定下要读的
     几组轮次。模型调用可以并行，库只在主线程里写。workers、preview_workers（预览走 Claude，额度和交互会话共用）是节律的参数，
     由调用方给。reobserve：带上再观察的申请（request_reobserve）；False = 只看新的。
     order：预览按这个先后用 POOL 里的模型（节律按额度给）；一个出了环境错误就换下一个，都出了才算环境错误。
-    models 给了 preview 时（测试）只用它。
+    models 给了 preview 时（测试）只用它。上一批环境出错后重试，预览和读各先试一个，能调用再恢复并行。
     返回 (处理了几件, 环境错误几次)；有环境错误时这一批提前结束，什么时候再来由调用方定。"""
     obs = dict(models) if models else {step: MODELS[name]() for step, (name, _) in CURRENT.items()}   # 复制：下面会换预览模型
     ops = {step: operator(conn, step) for step in CURRENT}
@@ -865,21 +903,21 @@ def run(conn, limit=10, workers=8, preview_workers=2, session=None, cause="new_t
     order = [n for n in (order or [CURRENT["preview"][0]]) if n in preview_ops] or [CURRENT["preview"][0]]
     if not (models and "preview" in models):
         obs["preview"], ops["preview"] = MODELS[order[0]](), operator(conn, "preview", name=order[0])
-    conn.commit()                       # 登记完就提交：没活干时不能带着写事务回去休眠（A14 撞锁）
-    m = mark_switches(conn, cause)
-    if any(m.values()):
-        print(f"[开关] 已被 form 读过的 E：撤下 {m['withdraw']} 条，恢复 {m['restore']} 条", file=log, flush=True)
+    # 手动预览固定走 Sol，即便它不在常驻池中，也要计算这个 Operator 自己的失败次数。
+    preview_ids = set(preview_ops.values()) | {ops["preview"][0]}
+    conn.commit()                       # 登记完就提交：没活干时不能带着写事务回去休眠（撞锁）
+    mark_switches(conn, cause, log=log)
     last = history(conn).last
     done = env = 0
-    with concurrent.futures.ThreadPoolExecutor(max(1, workers)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max(1, workers, preview_workers)) as pool:
         # 预览（Claude 的额度和交互会话共用：并行最多 2 个）。一轮给每段会话预览下一个窗口，直到这几段都预览完
-        active = {key: req for _, key, req in queue(conn, preview_ops.values(), session, now, reobserve)[:limit]}
+        active = {key: req for _, key, req in queue(conn, preview_ids, session, now, reobserve)[:limit]}
         prompt = express.prompt((PROMPTS / f"{CURRENT['preview'][1]}.md").read_text(), USER_NAME)
         while active and not env:
             jobs, taken = [], set()
             ctx = ready_context(conn, now)     # 一圈算一次，各会话共用（上一圈存下的预览已在库里）
             for key, req in list(active.items()):
-                got = ready(conn, preview_ops.values(), now=now, reobserve={key} if req else None, ctx=ctx, key=key)
+                got = ready(conn, preview_ids, now=now, reobserve={key} if req else None, ctx=ctx, key=key)
                 if not got:
                     del active[key]
                     continue
@@ -893,19 +931,15 @@ def run(conn, limit=10, workers=8, preview_workers=2, session=None, cause="new_t
                     print(f"[预览] {rows[0]['session'][:12]} 第 {rows[0]['ordinal'] + 1}–{rows[-1]['ordinal'] + 1} 轮：{state}（程序）",
                           file=log, flush=True)
                     continue
-                jobs.append((rows, preview.build(prompt, label.environment(rows[0], obs["preview"]), rows, earlier,
-                                                 previous(conn, rows[0])), req))
-            with concurrent.futures.ThreadPoolExecutor(max(1, preview_workers)) as small:
-                futures = {small.submit(_call, obs["preview"], text): (rows, text, req) for rows, text, req in jobs}
-                for f in concurrent.futures.as_completed(futures):
-                    rows, text, req = futures[f]
-                    output, meta, error = f.result()
-                    state = store_preview(conn, ops["preview"][0], rows, text, output, meta, error, last, cause, req)
-                    env += state.startswith("env_error")
-                    done += 1
-                    tag = f"再观察预览（申请 {req}）" if req else "预览"
-                    print(f"[{tag}] {rows[0]['session'][:12]} 第 {rows[0]['ordinal'] + 1}–{rows[-1]['ordinal'] + 1} 轮：{state}",
-                          file=log, flush=True)
+                text = preview.build(prompt, label.environment(rows[0], obs["preview"]), rows, earlier, previous(conn, rows[0]))
+                jobs.append((obs["preview"], text, (rows, req)))
+            for (rows, req), text, output, meta, error in _calls(pool, jobs, preview_workers, retrying):
+                state = store_preview(conn, ops["preview"][0], rows, text, output, meta, error, last, cause, req)
+                env += state.startswith("env_error")
+                done += 1
+                tag = f"再观察预览（申请 {req}）" if req else "预览"
+                print(f"[{tag}] {rows[0]['session'][:12]} 第 {rows[0]['ordinal'] + 1}–{rows[-1]['ordinal'] + 1} 轮：{state}",
+                      file=log, flush=True)
             if env and not (models and "preview" in models) and len(order) > 1:      # 换下一个模型，没预览成的下一轮再来
                 print(f"[预览] {order[0]} 环境错误，换 {order[1]}", file=log, flush=True)
                 order, env = order[1:], 0
@@ -914,19 +948,16 @@ def run(conn, limit=10, workers=8, preview_workers=2, session=None, cause="new_t
         if env:
             return done, env
         # 观察：预览定下的几组
-        jobs, held = [], collections.Counter()
+        groups, held = [], collections.Counter()
         for pid, group, step in to_read(conn, session):
             if (end := _held(obs[step])):
                 held[(step, end)] += 1
                 continue
-            tables, mask, text = build_read(conn, group, step, obs[step])
-            jobs.append((pid, group, step, tables, mask, text))
+            groups.append((pid, group, step))
         for (step, end), n in held.items():
             print(f"[{'精读' if step == 'deep' else '粗读'}] 高峰，{n} 组留到 {end:%H:%M} UTC 以后", file=log, flush=True)
-        futures = {pool.submit(_call, obs[j[2]], j[5]): j for j in jobs}
-        for f in concurrent.futures.as_completed(futures):
-            pid, group, step, tables, mask, text = futures[f]
-            output, meta, error = f.result()
+        for (pid, group, step, tables, mask), text, output, meta, error in _calls(
+                pool, _read_jobs(conn, groups, obs), workers, retrying):
             state = store_read(conn, ops[step][0], pid, group, step, tables, mask, text, output, meta, error, last, cause)
             env += state.startswith("env_error")
             done += 1
@@ -1049,7 +1080,7 @@ def marks(conn):
     return out
 
 
-def mark_switches(conn, cause="new_text"):
+def mark_switches(conn, cause="new_text", log=None):
     """开关只在 E 跨过 observe → form 的边界时留记录（2026-10-17：暂停和恢复都以是否进入 form 定，没有离开观察环节的
     都不计入 Occurrence）。已经被 form 读过的 E：会话关掉时记一次 withdraw（E 消失的记录和理由），恢复时记一次 restore
     （又交给 form）。没被 form 读过的两头都不记：关着就不交出去（withheld），恢复后照常交出去。
@@ -1080,10 +1111,12 @@ def mark_switches(conn, cause="new_text"):
         revise(conn, todo, reason, op, act)
         done[step] += len(todo)
     conn.commit()
+    if log is not None and any(done.values()):
+        print(f"[开关] 已被 form 读过的 E：撤下 {done['withdraw']} 条，恢复 {done['restore']} 条", file=log, flush=True)
     return done
 
 
-# ---- 对外接口（重构 A9）：上一层（form）、检查、rhythm 只经这几个函数问 observe，不读 observe 的 act ----
+# ---- 对外接口（重构）：上一层（form）、检查、rhythm 只经这几个函数问 observe，不读 observe 的 act ----
 # frame、progress（2026-10-20：原来的 handover → frame，pending、decisions 合成 progress）；B4 加了 written（写进的文件）
 
 # 每一轮的观察进度（progress 的 state）。以后不会产出 E 的不挡上一层；待观测的只有 to_read、not_previewed
@@ -1266,7 +1299,7 @@ def range_reads(conn):
 
 
 def reread_reads(conn):
-    """重读的读：{原文 ID: 最近一次读的 act}（inputs 带 reread；2026-10-25 runbook I7 旧粗读重读，2026-10-26 跨语言轮次重读也有精读）。
+    """重读的读：{原文 ID: 最近一次读的 act}（inputs 带 reread；2026-10-25 旧粗读重读，2026-10-26 跨语言轮次重读也有精读）。
     按原文认：同一份原文出现在几处（fork、副本）一起取代。"""
     text_of = dict(conn.execute("SELECT occurrence, text FROM turn_detail"))
     out = {}
@@ -1317,7 +1350,7 @@ def frame(conn, source=None, session=None, ctx=None, ids=None):
                  turn 是旧版本逐轮观察。
     withdrawn  [{event, act, reason}]：已经被 form 读过、现在因为开关撤下的 E（最后一次记的是 withdraw）。
     source、session 给了就只看那一个会话（session 是完整的会话 ID）。ctx：frame_context 先算好的，同一批里共用。
-    ids：只要这几条 E（不给会话时用，免得为几条把全库物化）。全库逐条看的用 iter_frame，不攒成表（X9 2026-11-26：全库 +414M）。"""
+    ids：只要这几条 E（不给会话时用，免得为几条把全库物化）。全库逐条看的用 iter_frame，不攒成表（2026-11-26：全库 +414M）。"""
     gone = []
     return {"events": list(iter_frame(conn, source, session, ctx, ids, gone)), "withdrawn": gone}
 
@@ -1382,7 +1415,7 @@ def iter_frame(conn, source=None, session=None, ctx=None, ids=None, withdrawn=No
 
 def languages(conn, source, session):
     """这个会话里换了语言的轮次：{轮次（turn 的 occurrence）: 一句说明}（label.language_note，steady=False）：“我”的回复换了语言的，
-    用户用的不是记录语言的。纯程序，不存库；form 把它附在那一轮的 E 后面。精读、粗读的输入里不给（2026-10-26，tmp/cross-language/：
+    用户用的不是记录语言的。纯程序，不存库；form 把它附在那一轮的 E 后面。精读、粗读的输入里不给（2026-10-26：
     给了，模型会写出只有“我用英文回复”的空 E，该记的那一轮又常漏掉）。"""
     out, before = {}, None
     for occ, user, assistant in conn.execute("SELECT d.occurrence, x.user, x.assistant FROM turn_detail d JOIN turn_text x "

@@ -1,4 +1,4 @@
-"""pull：在新库上拉取（重构 E1a，2026-10-19；design/synapse/设计.md“pull”）。按方向分（v0.13，2026-10-22）：
+"""pull：在新库上拉取（重构，2026-10-19；design/synapse/设计.md“pull”）。按方向分（v0.13，2026-10-22）：
 evoke（唤起）横着找，按相关度排，命中即给陈述全文；relive（重温）按位置读：一条陈述给它在会话里前后几条，一个话题按顺序分页，
 带 source、said 往下走到依据和原话；roam（漫游）按结构一层层走。相关度只归 evoke，relive 只看位置和结构。
 v0.12 以前叫 search、get、map，足迹里的旧 mode 照认。
@@ -46,7 +46,7 @@ VERSION = "v0.47"        # v0.8 换库：读新库，get 只给一层，一次�
                          # v0.20 陈述的来源页对齐分节：两页要同一预览组，否则按组、轮分；同一轮再执行给下一节，分了节才提示（2026-10-27）
                          # v0.21 来源分节先按 form 写下的结构：直接来源、各『引用』、各『文件』各一节（2026-10-27）
                          # v0.22 『文件』指向和来源分开，默认不给，relive 带 files 才给（2026-10-27）
-                         # v0.23 话题头下提示“挂线待审视”（中间插入留下的标记，form 设计“挂线是粗筛”；J6，2026-10-27）
+                         # v0.23 话题头下提示“挂线待审视”（中间插入留下的标记，form 设计“挂线是粗筛”；2026-10-27）
                          # v0.24 relive、roam 也去掉 limit，一页固定 SHOW 条，只能翻页（2026-10-27：查看窗口 6–8 条，不让调大绕过去）
                          # v0.25 MCP 加 yorimichi：“我”在对话阶段变了时记一次允许联想拐几次（0 深挖，1–3 发散），联想按它给不给、给几条（2026-10-28）
                          # v0.26 只给会话记录的主列（form 的归纳）：被归纳的陈述降半级、句柄不变可直达，标归纳进哪条；归纳的 source 列下层陈述（2026-10-29）
@@ -66,13 +66,13 @@ VERSION = "v0.47"        # v0.8 换库：读新库，get 只给一层，一次�
                          # v0.37 陈述的来源按分句排：每条 E 挂到向量最像的分句（向量服务 /align），用不了照旧（用户 2026-11-05）
                          # v0.38 话题超窗先给会话结构（form 的 structure），目录跟在后面（用户 2026-11-05）
                          # v0.39 relive 一条陈述默认只给它自己，前后几条改成 near 选项（用户 2026-11-05：陈述写到能用以后，相邻是要时才看的）
-                         # v0.40 evoke 的陈述行带日期（用户 2026-11-05：现状题里新旧两条摆在一起分不出先后，F5）
+                         # v0.40 evoke 的陈述行带日期（用户 2026-11-05：现状题里新旧两条摆在一起分不出先后）
                          # v0.41 MCP 撤 observe-now（用户 2026-11-06：快不该放在 SSD 层，连同 observe 的快道一起撤）
                          # v0.42 self 来的话题、陈述标“自语”（2026-11-08 self 第一次醒来起草，用户同日同意落地）：按节点的工作区认，不另存
-                         # v0.43 读得到 C（2026-11-10，runbook D7 第一步）：relive 认 C8 和理、事的名字、别名（show_c）；evoke 的查词对上
+                         # v0.43 读得到 C（2026-11-10 第一步）：relive 认 C8 和理、事的名字、别名（show_c）；evoke 的查词对上
                          #        现状里一条理的名字或别名时，页首提一行（_c_hits）。取了哪条 C 记进足迹（cognition），是“主会话采用”的痕迹
                          # 挂线待审视只标出来，不再叫主会话用 feedback 改挂（那个工具本来也改不了挂线）
-                         # v0.44 MCP 加 shiori（2026-11-13，runbook I7）：“我”夹栞，调用本身是标记，服务不写东西
+                         # v0.44 MCP 加 shiori（2026-11-13）：“我”夹栞，调用本身是标记，服务不写东西
                          # v0.45 shiori 与精读解耦（2026-11-29）：分 important（默认，7 天手边备忘）与 wonder（留给独处追问），写 shiori.jsonl
                          # v0.46 一段陈述超过一页写出“接着读”、段落句柄认 page；挂线待审视只说有晚到的内容、不列 E 号，结构页不重复（2026-11-29，self 用一用）
                          # v0.47 原话长段给续读句柄 E…:Q…，不再每段截到 400 字；范围终点小于起点、目录和结构页没读正文都写明，下一页
@@ -645,7 +645,7 @@ CLAUSE_SHOW = 60
 
 
 def _by_clause(conn, text, rs):
-    """来源按分句排（2026-11-05，原型 tmp/expand-why/align.py）：陈述按句号、分号切成分句，每条 E 挂到向量最像的那句，
+    """来源按分句排（2026-11-05）：陈述按句号、分号切成分句，每条 E 挂到向量最像的那句，
     按分句的先后给、每条 E 只给一次；分句标头只给前 CLAUSE_SHOW 字。不到两句、不到两条 E、向量一路用不了，返回 None 照旧。"""
     if len(rs) < 2:
         return None
@@ -853,13 +853,18 @@ def _ref_handle(L, r):
     if r["kind"] == "cognition":
         return f"C{r['id']}"
     if r["kind"] == "form_record":
-        if r["id"] in L.stmts:
-            return L.stmts[r["id"]]["h"]
+        rid = r["id"]
+        if rid in L.stmts:
+            return L.stmts[rid]["h"]
         for nd in L.nodes.values():                      # form 归纳时折进一条概括的：给概括那条的句柄
             for it in nd.get("items", ()) if nd["kind"] == "entry" else ():
-                if r["id"] in it.get("from", ()) and it["id"] in L.stmts:
+                if rid in it.get("from", ()) and it["id"] in L.stmts:
                     return f"{L.stmts[it['id']]['h']}（归纳前的一条）"
-        return f"陈述 {r['id']}（旧版）"
+        # 重新整理的旧行有自己的 S 号；restate 沿用 S 号时，同一号可能已经指向新行。
+        session = L.ssess.get(rid)
+        if session in L.by_session and L.sat.get((session, L.sseq[rid])) == rid:
+            return f"{L.stmt_handle(rid, '')}（旧版）"
+        return f"陈述 {rid}（旧版）"
     if r["kind"] == "skeleton":
         return next((n for n, x in L.nodes.items() if x["kind"] == "node" and x.get("path") == r["path"]), r["path"])
     if r["kind"] == "session_entry":
@@ -1256,7 +1261,7 @@ def evoke(conn, words, session="", purpose="interactive", cwd="", note="", grain
     evoked = [key(it) for it in shown]
     from ...engram.form import glossary             # 用到才导入（form 包导入要几十毫秒）
     gpath = glossary.path_for(ws) if ws else None
-    naming = glossary.fuller(ts, gpath) if gpath else []   # 命名演进的影子（D5，11-08；D6 11-19 按工作区读词典）：只记、不给看
+    naming = glossary.fuller(ts, gpath) if gpath else []   # 命名演进的影子（11-08；11-19 按工作区读词典）：只记、不给看
     meta = {**({"evoked": evoked} if evoked else {}), **({"naming": naming} if naming else {})}
     text = track.deliver(conn, VERSION, "evoke", query, text, dict(ins), session=session, purpose=purpose, cwd=cwd, note=note,
                          meta=meta or None, host=host)

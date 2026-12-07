@@ -2,7 +2,7 @@
 观察者只看对话文本，看不出哪些说明是在复述文件）。纯程序，observe 的 written()、粗读的输入用它。
 
 读过（read）：Read 工具的 file_path；Bash 里看文件的命令（sed、cat、head、tail、less、grep、rg、wc、ls、jq、diff、find、cd）
-带的路径样的参数，cd 进去的目录也算。变量拼出来的文件名（$f-v0.1.md）认不出，只到目录。实验：tmp/window/touched.py。
+带的路径样的参数，cd 进去的目录也算。变量拼出来的文件名（$f-v0.1.md）认不出，只到目录。
 
 写进（written）：
 
@@ -14,7 +14,6 @@ Bash 里用 sed、heredoc、python 写文件的认不出来；没提交的这类
 按工具调用的时间落到轮次上（轮次 i 从它的开始到下一轮的开始）。
 路径按工作区换成相对路径（worktree 的前缀 .claude/worktrees/<名>/ 也去掉），家目录写 ~，和 E 里的写法对上。
 打码不在这里做：调用方把这些行和 E 拼进同一份输入后整体处理，同一个文件在两边一样。
-实验：tmp/logical-session/files.py（pack-v0.4 起）。以后可以改成采集时把路径存下来，接口不变。
 
 碰过（touched）：工具调用里出现过的全部绝对路径，不分读写、不落轮次；Synapse 认跨工作区的会话用。
 """
@@ -330,7 +329,7 @@ _WS_CACHE = {}         # (来源, 原始记录, mtime, 大小) → {工作区: �
 def touched_workspaces(source, path, cwd=None):
     """工具调用碰过的具体项目工作区 → 碰过几处路径（store.project_workspace：家目录、管理工作区、系统路径不算）。按原始记录的
     mtime、大小缓存：observe 每轮判家目录会话、整理循环每 5 分钟编“最近停下的几件事”都要问一遍全部会话，逐段解析原始记录一次要
-    几十秒到一百多秒（案例 11-19）；常驻进程里只有变了的会话才重读。读不到原始记录的不缓存。"""
+    几十秒到一百多秒（2026-11-19）；常驻进程里只有变了的会话才重读。读不到原始记录的不缓存。"""
     from .. import store as st
     if source == "codex" and path:
         path = codex.rollout_path(path)

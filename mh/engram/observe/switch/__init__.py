@@ -83,10 +83,10 @@ def _link(src, dst, apply):
 def _hook(path, command, host, event="UserPromptSubmit", backed=None, apply=False):
     """把钩子加进宿主的 event（已经有就不动）；改之前留一份备份。backed：这次安装已经备份过的文件，同一个文件只备份一次
     （开关和叫醒两个钩子改同一份配置，备份名精确到秒，跨秒时会多出一份）。apply=False 只列要做什么。"""
-    from ....synapse.hosts import has_hook, repoint, write
-    data = json.loads(path.read_text()) if path.exists() else {}
+    from ....synapse.hosts import has_hook, read_json_config, repoint, write
+    original, data = read_json_config(path)
     groups = data.setdefault("hooks", {}).setdefault(event, [])
-    moved = repoint([g.get("hooks", []) for g in groups], SCRIPTS, command)
+    moved = repoint(groups, SCRIPTS, command)
     groups[:] = [g for g in groups if g.get("hooks") != []]
     there = has_hook([g.get("hooks", []) for g in groups], SCRIPTS, command)
     if there and not moved:
@@ -98,14 +98,14 @@ def _hook(path, command, host, event="UserPromptSubmit", backed=None, apply=Fals
                 backed.add(path)
         if not there:
             groups.append({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
-        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", original=original)
     return f"{path}：{event} {'换了' if there else '加了'} {host} 的{'开关' if event == 'UserPromptSubmit' else '叫醒'}钩子"
 
 
 def _agy_hook(path, command, event="PreInvocation", backed=None, apply=False):
     """把钩子加进 agy 的 ~/.gemini/config/hooks.json（顶层是组名 memory-harness，PreInvocation / Stop 是扁平列表）。"""
-    from ....synapse.hosts import has_hook, repoint, write
-    data = json.loads(path.read_text()) if path.exists() else {}
+    from ....synapse.hosts import has_hook, read_json_config, repoint, write
+    original, data = read_json_config(path)
     entries = data.setdefault("memory-harness", {}).setdefault(event, [])
     moved = repoint([entries], SCRIPTS, command)
     there = has_hook([entries], SCRIPTS, command)
@@ -118,7 +118,7 @@ def _agy_hook(path, command, event="PreInvocation", backed=None, apply=False):
                 backed.add(path)
         if not there:
             entries.append({"type": "command", "command": command, "timeout": 5})
-        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n", original=original)
     return f"{path}：{event} {'换了' if there else '加了'} agy 的{'开关' if event == 'PreInvocation' else '叫醒'}钩子"
 
 

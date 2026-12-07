@@ -201,7 +201,7 @@ class RecentTest(unittest.TestCase):
         self.assertEqual(got[1], f"- c.md：近 {recent.DAYS} 天的会话都没{recent.TOUCHED}")   # 目录是仓库根本身：不算
 
     def test_reflex_section(self):
-        """手写文件里的“## 反射”摘出来放近况最前，条目行不混进目录说明（runbook I9，2026-11-12）。"""
+        """手写文件里的“## 反射”摘出来放近况最前，条目行不混进目录说明（2026-11-12）。"""
         import tempfile
         from pathlib import Path
         from unittest import mock
@@ -228,7 +228,7 @@ class RecentTest(unittest.TestCase):
             self.assertIn("- a 起来以后它常驻用着的代码又有提交（最新 abc1234，11-14 21:18）", got[1])   # b 比提交晚起、c 读不到时刻：不列
             self.assertEqual(len(status._services(["b"], "/repo")), 1)
             self.assertEqual(len(status._services(["a"])), 1)                                  # 不给仓库就不比
-        seen = []                                                                              # 三个循环只比常驻那一层的文件（X9）
+        seen = []                                                                              # 三个循环只比常驻那一层的文件
 
         def run(a, cwd=None):
             seen.append(tuple(a[a.index("--") + 1:]))
@@ -239,7 +239,7 @@ class RecentTest(unittest.TestCase):
         self.assertEqual(seen, [status.RESIDENT["memory-harness-form"], ("mh",)])
 
     def test_services_on_clients(self):
-        """本机没装的服务经 ssh 去客户端看（X7 2026-11-26）：那台的行标上机器名；哪台都没装的报 not-found；取不回来的标一行。"""
+        """本机没装的服务经 ssh 去客户端看（2026-11-26）：那台的行标上机器名；哪台都没装的报 not-found；取不回来的标一行。"""
         from unittest import mock
         from ...rhythm import register
         from . import status
@@ -288,6 +288,17 @@ class BootTest(unittest.TestCase):
         self.assertEqual(changed(before, (at, before)), ["- 和上一次（10-24 17:04）比没有变化"])
         self.assertEqual(len(changed(now, None)), 4)                    # 没有上一次：全推
         self.assertIn("（新出现）", changed(now + "\n- 新的一类（条数）：1", (at, now))[0])
+
+    def test_check_reports_disappeared_count_once(self):
+        from datetime import datetime
+        from .status import changed
+        at = datetime(2026, 12, 2, 17)
+        now = "检查了 10 份原文\n- 指向按要求删掉的（条数）：121"
+        key = "- form：交给 form 的 E 还没被读过（条数）"
+        before = now + "\n" + key + "：3（例：一）\n- observe：待观测（还没预览）：2"
+        self.assertEqual(changed(now, (at, before)), [key + "：0（上次：3）"])
+        self.assertIn("没有变化", changed(now, (at, now))[0])
+        self.assertEqual(changed("自定义检查", (at, "- 指标：3")), ["- 指标：本次未列出（上次：3）"])
 
     def test_check_uses_running_python_and_reports_failure_and_recovery(self):
         import sys
@@ -543,7 +554,7 @@ class MissingNamesTest(unittest.TestCase):
             self.assertEqual(a.missing(data, toks, text, lambda w: {}), ["Souhatsu", "Yorimichi", "新服务"])   # 拆开，不带标点
         with patch.object(glossary, "entries", return_value=entries):
             self.assertEqual(a.missing(data, toks, text, lambda w: {}), ["新服务"])                          # 词典里有的不列（不分大小写）
-        with tempfile.TemporaryDirectory() as d:                 # 按当前工作区读词典（D6，11-19；GPT 验收查出漏接）
+        with tempfile.TemporaryDirectory() as d:                 # 按当前工作区读词典（11-19；GPT 验收查出漏接）
             g = Path(d) / "docs" / "词典.md"
             g.parent.mkdir()
             g.write_text("**新服务 / Xpedition**\n- 指代：x。\n")
@@ -811,7 +822,7 @@ class RunbookTest(unittest.TestCase):
 
 class ShioriSectionTest(unittest.TestCase):
     def test_recent_lines_and_entry(self):
-        """近况“手边备忘”（I7，2026-11-29）：近 7 天夹的栞，已形成话题的带句柄，未形成的带宿主与会话短号；工具栏含 shiori。"""
+        """近况“手边备忘”（2026-11-29）：近 7 天夹的栞，已形成话题的带句柄，未形成的带宿主与会话短号；工具栏含 shiori。"""
         from ...engram.observe import shiori
         from . import entry, status
         self.assertIn("mcp__mh__shiori", entry(None, "/w", "claude"))
@@ -831,7 +842,7 @@ class ShioriSectionTest(unittest.TestCase):
             self.assertEqual(status._shiori("memory-harness", conn=object()), [])
 
     def test_fallback_reflex_and_shiori(self):
-        """没有手写近况源的工作区（如 zeron、self）：照常送达环境级反射（I9）和手边备忘栞（I7）（2026-11-19 / 11-29）。"""
+        """没有手写近况源的工作区（如 zeron、self）：照常送达环境级反射和手边备忘栞（2026-11-19 / 11-29）。"""
         from ...engram.observe import shiori
         from .. import reflex
         from . import render, status
@@ -882,7 +893,7 @@ class WorktreeStatusTest(unittest.TestCase):
 
 
 class CacheOnlineTest(unittest.TestCase):
-    """联想数据在线只读（runbook N5，2026-11-20）：签名对不上不在钩子里同步建，先用最近一份、后台起一个进程建。"""
+    """联想数据在线只读（2026-11-20）：签名对不上不在钩子里同步建，先用最近一份、后台起一个进程建。"""
 
     def setUp(self):
         import sqlite3

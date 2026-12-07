@@ -1,17 +1,17 @@
-"""rhythm：按墙钟时间驱动 Engram 的过程（design/rhythm/设计.md）。重构 A12 的骨架：观察循环。
+"""rhythm：按墙钟时间驱动 Engram 的过程（design/rhythm/设计.md）。重构后的骨架：观察循环。
 
 节律只管三件事：什么时候醒、并行几个、额度。每个过程只给一个“跑一批”的接口，一批看哪些、怎么看由过程自己决定
 （observe 的 IDLE 是 observe 的参数，不在这里）。
 
 观察循环：采集 → observe 跑一批 → 没有新工作就休眠。新会话和再观察在 observe 里排同一个队列，先到先得。
-形成循环（B5）：form 跑一批 → 没有新工作就休眠。和观察循环分成两个进程（两个服务），只通过库交换数据，互不拖住；
+形成循环：form 跑一批 → 没有新工作就休眠。和观察循环分成两个进程（两个服务），只通过库交换数据，互不拖住；
 form 自己按 observe 的接口（progress 里待观测的）定门槛，跟在观察后面。
 - 每个循环只有一个实例（数据目录里的文件锁 observe.lock、form.lock）。
 - 有环境错误（额度、限流、连接……）这一批提前结束，休眠后再试；失败次数和待重做清单归各过程。
 - 一轮出错不让常驻进程退出，记下来，休眠后接着跑。
 - 叫醒（observe 设计“叫醒”）：休眠时每 5 秒看两样，变了就提前醒。一是数据目录的 {循环名}.wake：库里还没有的宿主事件
   （Stop 钩子、/do-observe）碰 observe.wake；二是库里这个循环自己的输入（watch）：form 看新的 E 和写给 form 的申请，observe 看
-  写给 observe 的申请（G2，用户 2026-10-30：什么时候醒归节律，写申请的一方只管写库）。整理循环每分钟醒、任务按自己的周期跑，不用叫醒。
+  写给 observe 的申请（用户 2026-10-30：什么时候醒归节律，写申请的一方只管写库）。整理循环每分钟醒、任务按自己的周期跑，不用叫醒。
 以后加上睡眠（第 5 步）、额度的使用（quota.py 现在只读，供 mh quota 和长实验用）。
 """
 import fcntl
@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..engram import form, observe, store
+from ..engram.store import instance
 from ..engram.observe import collect
 
 INTERVAL = 300          # 没有新工作时休眠几秒
@@ -40,7 +41,7 @@ QUOTA_TTL = 600         # 额度读一次管多久（秒）
 TIDY_INTERVAL = 60      # 整理循环多久醒一次（秒）；每个任务按自己的周期决定这次跑不跑
 WAKE_POLL = 5           # 休眠时每几秒看一眼叫醒文件
 WAKE_SETTLE = 5         # 被叫醒后再等几秒：宿主的 Stop 可能在这一轮写进会话文件之前发（dsh 的 turn-stopping 在 turn/end 之前）
-BUSY_EXIT = 3           # 一轮放在子进程里跑时（X9），子进程用这个退出码说“还忙，接着跑下一轮”
+BUSY_EXIT = 3           # 一轮放在子进程里跑时，子进程用这个退出码说“还忙，接着跑下一轮”
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -55,8 +56,11 @@ def _status(conn, log):
 def _check(conn, log):
     """检查：跑写了检查命令的工作区的检查（mh check --brief），结果进项目现状。"""
     from ..synapse.push import status
+    failures = []
     for ws in status.workspaces():
-        status.run_check(ws)
+        status.run_check(ws, failures=failures)
+    if failures:
+        raise RuntimeError("；".join(failures))
     return ""                                        # 结果进项目现状，不记日志
 
 
@@ -71,7 +75,9 @@ def _cite(conn, log):
     """引用回填：回复里用〖〗标出的转述，认出是哪一条记忆，写成 use（Synapse 设计足迹一节；11-01 前叫“〖〗回填”）。要调 Jev。"""
     from ..synapse.track import cite
     wrote, failed = cite.backfill(conn)
-    return f"引用回填 {wrote} 轮" + (f"，出错 {failed} 轮（下次再试）" if failed else "") if wrote or failed else ""
+    if failed:
+        raise RuntimeError(f"引用回填 {wrote} 轮，出错 {failed} 轮（下次再试）")
+    return f"引用回填 {wrote} 轮" if wrote else ""
 
 
 def _runbook(conn, log):
@@ -92,6 +98,8 @@ def _runbook_model():
 def _clean(conn, log):
     """清理空会话：宿主里打开了却没开口的会话，删掉宿主的原文件（engram/observe/clean，用户 11-06）。"""
     from ..engram.observe import clean
+    if not instance.CLEAN_EMPTY:          # 缺省关（用户 2026-12-03）：实例配置 [observe].clean_empty_sessions 打开
+        return ""
     got = clean.clean(conn, apply=True)
     return f"清理空会话 {len(got)} 个：" + "、".join(f"{src}:{sid[:12]}" for src, sid, _ in got) if got else ""
 
@@ -163,7 +171,7 @@ def pick(names, read=None):
 
 
 def _order(path=None):
-    """observe 预览模型的先后，按额度，QUOTA_TTL 内不重读。一轮一个子进程（X9），所以记在数据目录 run/preview-order.json。"""
+    """observe 预览模型的先后，按额度，QUOTA_TTL 内不重读。一轮一个子进程，所以记在数据目录 run/preview-order.json。"""
     path = path or store.HOME / "run" / "preview-order.json"
     if _picked["order"] is None:
         try:
@@ -181,6 +189,22 @@ def _order(path=None):
     return _picked["order"]
 
 
+def _retry_state(conn, process):
+    db = conn.execute("PRAGMA database_list").fetchone()[2]
+    marker = Path(db).parent / "run" / (Path(db).name + f".{process}-retry") if db else None
+    failed = _touched(marker) if marker else None
+    cooling = failed is not None and 0 <= time.time() - failed / 1e9 < INTERVAL
+    return marker, failed is not None, cooling
+
+
+def _finish_retry(marker, retrying, env):
+    if env and marker:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    elif retrying:
+        marker.unlink(missing_ok=True)
+
+
 def observe_once(conn, log=sys.stderr, models=None, limit=LIMIT, workers=WORKERS, preview_workers=PREVIEW_WORKERS,
                  modules=None):
     """观察循环的一轮：采集，再让 observe 跑一批（新会话和再观察的申请排同一个队列），然后按点名申请纠正最多 CORRECT_LIMIT 组
@@ -188,18 +212,33 @@ def observe_once(conn, log=sys.stderr, models=None, limit=LIMIT, workers=WORKERS
     一个实例，端口被这个循环占着。返回 (新轮次, 处理了几件, 环境错误几次)。modules：替换采集来源（测试用）。"""
     got = collect.run(conn, log=log) if modules is None else collect.run(conn, sources=tuple(modules), log=log, modules=modules)
     new = sum(v["turns"] for v in got.values())
+    # 常驻每轮另起进程。用这个库自己的标记记住上次环境错误，宿主叫醒仍可采集。
+    retry, retrying, cooling = _retry_state(conn, "observe")
+    if cooling:
+        observe.mark_switches(conn, cause="schedule", log=log)
+        return new, 0, 0
     order = None if models and "preview" in models else _order()
     done, env = observe.run(conn, limit=limit, workers=workers, preview_workers=preview_workers, cause="schedule",
-                            log=log, models=models, order=order)
+                            log=log, models=models, order=order, retrying=retrying)
     if not env:
         fixed, env = observe.correct(conn, models=models, log=log, cause="request", limit=CORRECT_LIMIT)
         done += fixed
+    _finish_retry(retry, retrying, env)
+    if env and retry:
+        print(f"[观察] 环境错误后等 {INTERVAL} 秒再试，期间照常采集", file=log, flush=True)
     return new, done, env
 
 
 def form_once(conn, log=sys.stderr, models=None, limit=FORM_LIMIT, workers=FORM_WORKERS):
     """形成循环的一轮：form 跑一批。返回 (处理了几件, 环境错误几次)。"""
-    return form.run(conn, limit=limit, workers=workers, cause="schedule", log=log, models=models)
+    retry, retrying, cooling = _retry_state(conn, "form")
+    if cooling:
+        return 0, 0
+    done, env = form.run(conn, limit=limit, workers=workers, cause="schedule", log=log, models=models, retrying=retrying)
+    _finish_retry(retry, retrying, env)
+    if env and retry:
+        print(f"[形成] 环境错误后等 {INTERVAL} 秒再试", file=log, flush=True)
+    return done, env
 
 
 def _touched(path):
@@ -234,7 +273,7 @@ def _rest(path, since, interval, sleep=time.sleep, watch=None, seen=None):
 def _loop(name, step, db, interval, log, once, watch=None, round_args=None, due=None):
     """常驻循环的共同部分：拿锁，一轮轮跑 step(conn) → (说明, 忙不忙, 结果)，不忙就休眠（可以被叫醒）。
     once：只跑一轮就返回结果。watch(conn)：库里这个循环的输入，休眠时变了就醒（读不到当没变）。
-    round_args：常驻时每一轮放进子进程跑（`mh rhythm <round_args> --round`，X9 2026-11-26：一轮的工作数据跑完就还给系统，
+    round_args：常驻时每一轮放进子进程跑（`mh rhythm <round_args> --round`，2026-11-26：一轮的工作数据跑完就还给系统，
     常驻的只剩锁、叫醒和休眠；原来三个循环闲着也各占 117–162M）。子进程不拿锁（锁在这里），退出码 BUSY_EXIT 表示还忙。
     due()：这一轮有没有活（整理循环按周期看），没有就不起子进程。"""
     home = db.parent if db else store.HOME
@@ -308,19 +347,28 @@ def tidy_once(conn, log=sys.stderr, tasks=None, state=None, now=None):
     except (OSError, ValueError):
         last = {}
     t = now or time.time()
+    results = last.setdefault("_results", {})
     ran = []
     for name, kind, period, fn in tasks or TIDY:
         if name in last and t - last[name] < period:      # 从来没跑过的，第一次醒来就跑
             continue
         try:
             note = fn(conn, log)
+            ok = True
             if note:
                 print(f"{datetime.now():%m-%d %H:%M} [整理·{name}] {note}", file=log, flush=True)
         except Exception as e:
+            ok = False
             print(f"[整理·{name}] 出错：{e!r}", file=log, flush=True)
         last[name] = t
+        results[name] = {"at": t, "ok": ok}
         ran.append(name)
-    path.write_text(json.dumps(last, ensure_ascii=False))
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(last, ensure_ascii=False))
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
     return ran
 
 

@@ -1,4 +1,4 @@
-"""联想（UserPromptSubmit；送达时的展示名 souhatsu，2026-10-22）：用户说一句话，程序找出相关的记忆，只是线索。重构 E1a（2026-10-19：联想和拉取同时换库）起在新库上：
+"""联想（UserPromptSubmit；送达时的展示名 souhatsu，2026-10-22）：用户说一句话，程序找出相关的记忆，只是线索。重构（2026-10-19：联想和拉取同时换库）起在新库上：
 候选是现在的陈述（L3:S1）和旧系统导入的 J，分组的主题名换成话题线的名字，足迹是 use（channel = push，mode = associate）。
 送达按 yorimichi（2026-10-30 重开：0 不送，1–3 截到这么多个话题），档位、门槛、词段的做法不变：纯程序的部分（词性名词段、回想说法、日常词、组合与名单变体、
 读宿主上下文）从旧的 mh/synapse/associate.py 搬到这里（旧库上的做法 E4 删了，来历见 git 历史里那个文件开头的说明）；E2（2026-10-22）
@@ -234,7 +234,7 @@ def terms(text):
     return out
 
 
-# ---- 新库上的联想（E1a）----
+# ---- 新库上的联想----
 
 CACHE_V = 10               # 缓存格式；改了缓存里放的东西就加一（2：加上查不到的词要用的陈述和节点正文；3：加上常用词；4：旧 J 退役，不再收；5、6：加上往外一跳的边；7：加上话题名；8：加上会话，向量一路排除同一段会话的陈述；9：加上 self 来的标记；10：数据里带 v，在线读旧的一份时认格式）
 NAMES_FILE = HOME / "names.json"   # 名单变体：旧记忆系统迁来的节点名（用户整理过），换库时从旧库冻结下来；是用户的数据，放数据目录（重构 H）
@@ -470,7 +470,7 @@ def missing(data, toks, text, lookup=known, ws=None):
     日语不交给 LTP（2026-10-22）：假名比汉字多的行整行不看，带假名的词不列。
     通用词汇不列（2026-10-22）：普通名词在通用词库里有的不列，切坏的（_cut）不列，实例配置的手动名单 QUIET 不列。
     词典词头里的叫法不列（2026-10-28）：项目自己定下的名字，刚起的还没进记忆，但词典里查得到。ws：当前工作区，读它的词典
-    （glossary.for_workspace，没有就是 mh 的；D6，2026-11-19）。
+    （glossary.for_workspace，没有就是 mh 的；2026-11-19）。
     词里夹着标点、空格的（分词把“Souhatsu] · Yorimichi”切成一个词，2026-10-28）按英文词和汉字段拆开分别看。
     lookup：词 → 词频 的查表（默认 known，测试换成字典）。→ [词……]，按在句子里出现的先后。"""
     mine = "\n".join(l for l in text.splitlines()
@@ -492,7 +492,7 @@ def missing(data, toks, text, lookup=known, ws=None):
             out.append(w)
     if out:
         from ...engram.form import glossary          # 用到才导入（form 包导入要几十毫秒）
-        named = {_norm(n) for e in glossary.entries(glossary.for_workspace(ws)) for n in e["names"]}   # 当前工作区的词典（D6，11-19）
+        named = {_norm(n) for e in glossary.entries(glossary.for_workspace(ws)) for n in e["names"]}   # 当前工作区的词典（11-19）
         out = [w for w in out if _norm(w) not in named]
     if not out:
         return out
@@ -794,7 +794,7 @@ def associate(conn, prompt, session="", cwd="", transcript=None, host="claude", 
         rec["hop"] = hop(data, sorted(set().union(*use.values()), key=lambda k: (-score.get(k, 0), k)), score, seen | set(there))
     except Exception as e:
         rec["hop"] = {"error": repr(e)}
-    try:      # 向量一路（2026-11-02）：送不送照旧由字面的档定（向量的分数分不开平常话和真要的，见案例 11-02），
+    try:      # 向量一路（2026-11-02）：送不送照旧由字面的档定（向量的分数分不开平常话和真要的，2026-11-02），
         subj = subject(conn, session, ctx)                     # 送什么两路交替；两路认出同一个话题的记作双轨一致，先只记
         dn = dense(conn, idx, text, session, seen, grams, subj)
         if dn is None:
@@ -912,8 +912,8 @@ def hook(stdin=sys.stdin, stdout=sys.stdout):
 
 
 if __name__ == "__main__":
-    from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机（X7），不返回
-    forward.maybe()
+    from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机，不返回；不接 mh 的目录不转、不出声
+    forward.maybe(quiet="")
     from mh.synapse.push import associate      # 按包路径调：缓存里 pickle 的类要记成包里的，不能记成 __main__
     if sys.argv[1:] == ["--build"]:            # 后台重建联想数据（cached 起的）
         from mh.synapse import library

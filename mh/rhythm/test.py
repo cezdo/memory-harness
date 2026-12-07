@@ -64,6 +64,32 @@ class RhythmTest(unittest.TestCase):
         self.assertEqual(tidy_once(None, log=log, tasks=tasks, state=state, now=1070), ["快", "坏"])  # 一天一次的还没到
         self.assertEqual(ran, ["ok", "ok", "ok"])
 
+    def test_tidy_outcome_survives_idle_round_and_recovers(self):
+        path = self.dir / "tidy-state.json"
+        path.write_text('{"任务": 900}')
+        log = io.StringIO()
+        def fail(conn, log):
+            raise RuntimeError("暂时失败")
+        tasks = [("任务", "程序", 60, fail)]
+        self.assertEqual(tidy_once(None, log=log, tasks=tasks, state=path, now=1000), ["任务"])
+        self.assertEqual(json.loads(path.read_text())["_results"]["任务"], {"at": 1000, "ok": False})
+        before = path.read_bytes()
+        self.assertEqual(tidy_once(None, log=log, tasks=tasks, state=path, now=1030), [])
+        self.assertEqual(path.read_bytes(), before)
+        tasks = [("任务", "程序", 60, lambda conn, log: "")]
+        tidy_once(None, log=log, tasks=tasks, state=path, now=1060)
+        self.assertEqual(json.loads(path.read_text())["_results"]["任务"], {"at": 1060, "ok": True})
+
+    def test_tidy_clean_off_by_default(self):
+        """自动清理空会话缺省关（用户 2026-12-03）：[observe].clean_empty_sessions 打开才删。"""
+        from ..engram.observe import clean
+        with patch.object(rhythm.instance, "CLEAN_EMPTY", False), patch.object(clean, "clean") as c:
+            self.assertEqual(rhythm._clean(None, io.StringIO()), "")
+            c.assert_not_called()
+        with patch.object(rhythm.instance, "CLEAN_EMPTY", True), patch.object(clean, "clean", return_value=[]) as c:
+            rhythm._clean(None, io.StringIO())
+            c.assert_called_once()
+
     def test_tidy_vector_only_uses_default_database(self):
         from ..synapse import pull
         from ..synapse.pull import vector
@@ -139,7 +165,7 @@ class RhythmTest(unittest.TestCase):
             rhythm.WAKE_POLL, rhythm.WAKE_SETTLE = saved
 
     def test_watch(self):
-        """休眠时各循环看库里自己的输入（G2）：form 看最新的 E 和写给 form 的申请，observe 看写给 observe 的申请。"""
+        """休眠时各循环看库里自己的输入：form 看最新的 E 和写给 form 的申请，observe 看写给 observe 的申请。"""
         conn = st.connect(self.dir / "engram.db")
         before = _form_inputs(conn), _requests_to("observe")(conn)
         me = st.main_operator(conn, "m")
@@ -168,6 +194,44 @@ class RhythmTest(unittest.TestCase):
         held = lock("observe", self.dir)                                    # 跑完一轮放开了锁
         self.assertIsNotNone(held)
         held.close()
+
+    def test_wake_during_observe_retry_collects_without_calling_models(self):
+        class Limited(Model):
+            def __call__(self, prompt):
+                raise RuntimeError("You've hit your usage limit")
+
+        path = self.dir / "s.jsonl"
+        path.write_text("一")
+        session = Session("dsh", "s1", str(path), started="2026-01-01T00:00:00Z", cwd="/w")
+        source = Source(path, session, [Turn("一", "答", closed=True)])
+        db = self.dir / "engram.db"
+        models = {"preview": Model(["### 第 1 轮\n读法：粗读", "### 第 2 轮\n读法：粗读"]),
+                  "rough": Limited([]), "deep": Model([])}
+
+        def wake():
+            return observe_loop(db, once=True, log=io.StringIO(), models=models, modules={"dsh": source})
+
+        self.assertEqual(wake(), (1, 2, 1))
+        path.write_text("一二")
+        source.turns.append(Turn("二", "答", closed=True))
+        self.assertEqual(wake(), (1, 0, 0))
+        models["rough"] = Model(["无", "无"])
+        with patch.object(time, "time", return_value=time.time() + rhythm.INTERVAL + 1):
+            self.assertEqual(wake(), (0, 3, 0))
+        self.assertEqual(wake(), (0, 0, 0))
+
+    def test_form_waits_across_wakes_then_probes(self):
+        conn = st.connect(self.dir / "engram.db")
+        self.addCleanup(conn.close)
+        with patch.object(rhythm.form, "run", side_effect=[(2, 2), (1, 0), (0, 0)]) as run:
+            self.assertEqual(rhythm.form_once(conn, log=io.StringIO()), (2, 2))
+            self.assertEqual(rhythm.form_once(conn, log=io.StringIO()), (0, 0))
+            self.assertEqual(run.call_count, 1)
+            with patch.object(time, "time", return_value=time.time() + rhythm.INTERVAL + 1):
+                self.assertEqual(rhythm.form_once(conn, log=io.StringIO()), (1, 0))
+                self.assertTrue(run.call_args.kwargs["retrying"])
+            self.assertEqual(rhythm.form_once(conn, log=io.StringIO()), (0, 0))
+            self.assertFalse(run.call_args.kwargs["retrying"])
 
     def test_form_once(self):
         f = self.dir / "s.jsonl"
@@ -215,7 +279,7 @@ class RhythmTest(unittest.TestCase):
         conn.commit()
         self.assertEqual(observe_loop(db, once=True, log=io.StringIO(), models=models, modules={}), (0, 2, 0))   # 预览、粗读
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM event").fetchone()[0], 1)
-        # 点名申请在下一批观察里纠正（C1d，2026-10-21）：排在新原话后面
+        # 点名申请在下一批观察里纠正（2026-10-21）：排在新原话后面
         e, = [r[0] for r in conn.execute("SELECT id FROM event WHERE relations='[]' AND born IN "
                                          "(SELECT occurrence FROM act_detail WHERE step='rough')")]
         st.request(conn, st.MAIN, "observe", {"event": [e]}, "说话人不对", st.main_operator(conn, "m"), cause="manual")
@@ -225,7 +289,7 @@ class RhythmTest(unittest.TestCase):
         self.assertEqual(observe.superseded(conn) & {e}, {e})
 
     def test_idle_releases_write(self):
-        """没活干的一轮也不留写事务：登记 Operator 之后不提交，另一个循环就写不进库（A14 的真实案例，2026-10-19）。"""
+        """没活干的一轮也不留写事务：登记 Operator 之后不提交，另一个循环就写不进库（的真实案例，2026-10-19）。"""
         from . import form_once, observe_once
         conn = st.connect(self.dir / "engram.db")
         models = {"preview": Model([]), "deep": Model([]), "rough": Model([])}
@@ -236,7 +300,7 @@ class RhythmTest(unittest.TestCase):
         self.assertFalse(conn.in_transaction)
 
 class RegisterTest(unittest.TestCase):
-    """常驻服务的注册（X1，2026-10-29）：unit 和 plist 由同一份定义生成；两个平台的日志都读成 (时刻, 正文)，
+    """常驻服务的注册（2026-10-29）：unit 和 plist 由同一份定义生成；两个平台的日志都读成 (时刻, 正文)，
     launchd 下日志每行由 stamp 补时刻，按时刻取近几个小时的。"""
 
     def test_render(self):
@@ -254,7 +318,7 @@ class RegisterTest(unittest.TestCase):
         self.assertEqual(d["StandardOutPath"], d["StandardErrorPath"])
 
     def test_proxy_env(self):
-        """注册时 shell 里的代理带进 launchd 服务（X7 2026-11-26：launchd 不读 ~/.zshenv）；没设的不带。"""
+        """注册时 shell 里的代理带进 launchd 服务（2026-11-26：launchd 不读 ~/.zshenv）；没设的不带。"""
         from unittest import mock
         from . import register as r
         env = {"HTTPS_PROXY": "http://p:1", "NO_PROXY": "localhost", "HTTP_PROXY": "", "HOME": "/h"}
@@ -263,6 +327,22 @@ class RegisterTest(unittest.TestCase):
         with mock.patch.dict(r.os.environ, {"HTTPS_PROXY": "http://p:1"}, clear=False):
             d = plistlib.loads(r.plist("memory-harness-form", python="/py", path="/a").encode())
         self.assertEqual(d["EnvironmentVariables"]["HTTPS_PROXY"], "http://p:1")
+
+    def test_mh_env(self):
+        """注册时设了的 MH_HOME、MH_INSTANCE、MH_DB 换成绝对路径写进服务（2026-12-03）；没设的不写。"""
+        from unittest import mock
+        from . import register as r
+        self.assertEqual(r.mh_env({"MH_HOME": "/d/mh", "MH_DB": "", "HOME": "/h"}), {"MH_HOME": "/d/mh"})
+        env = {"MH_HOME": "/d/my mh", "MH_INSTANCE": "/c/i.toml"}
+        import plistlib
+        with mock.patch.dict(r.os.environ, env, clear=False):
+            r.os.environ.pop("MH_DB", None)
+            u = r.unit("memory-harness-form", python="/py", path="/a")
+            d = plistlib.loads(r.plist("memory-harness-form", python="/py", path="/a").encode())
+        self.assertIn('Environment="MH_HOME=/d/my mh"', u)
+        self.assertIn('Environment="MH_INSTANCE=/c/i.toml"', u)
+        self.assertNotIn("MH_DB", u)
+        self.assertEqual({k: d["EnvironmentVariables"].get(k) for k in r.MH_VARS}, {**env, "MH_DB": None})
 
     def test_journal_lines(self):
         from unittest import mock
@@ -292,7 +372,7 @@ class RegisterTest(unittest.TestCase):
 
 
 class RoundTest(unittest.TestCase):
-    """一轮放进子进程（X9 2026-11-26）：常驻的只剩锁、叫醒、休眠。"""
+    """一轮放进子进程（2026-11-26）：常驻的只剩锁、叫醒、休眠。"""
 
     def test_due(self):
         from . import _due
@@ -318,7 +398,9 @@ class RoundTest(unittest.TestCase):
     def test_order_cached_in_file(self):
         from unittest import mock
         from . import _order, _picked
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(_picked, {"at": 0.0, "order": None}):
+        from ..engram import observe
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(_picked, {"at": 0.0, "order": None}), \
+                mock.patch.dict(observe.POOL, {"preview": ("sol62", "sonnet")}):     # 池由实例配置 [observe].preview_pool 定，缺省只有 sol62
             path = Path(d) / "preview-order.json"
             with mock.patch(f"{__package__}.pick", return_value=["sonnet", "sol62"]) as p:
                 self.assertEqual(_order(path), ["sonnet", "sol62"])

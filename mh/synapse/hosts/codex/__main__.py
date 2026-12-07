@@ -80,6 +80,6 @@ def main():
 
 
 if __name__ == "__main__":
-    from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机（X7），不返回
-    forward.maybe()
+    from mh.synapse.hosts import forward       # 本机有转发配置就整个转给 mh 服务机，不返回；钩子在不接 mh 的目录不转、不出声
+    forward.maybe(**({"cwd": os.getcwd()} if sys.argv[1:2] == ["mcp"] else {"quiet": ""}))
     main()

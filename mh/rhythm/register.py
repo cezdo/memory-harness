@@ -1,4 +1,4 @@
-"""常驻服务的注册（design/rhythm/设计.md“常驻服务”，X1 2026-10-29）：三个循环在各平台上怎么注册、怎么读状态和出错行。
+"""常驻服务的注册（design/rhythm/设计.md“常驻服务”，2026-10-29）：三个循环在各平台上怎么注册、怎么读状态和出错行。
 平台差异只在这里：Linux 用 systemd 用户服务（日志进 journal），macOS 用 launchd 的 LaunchAgent（日志写文件，
 每行由 stamp() 补上时刻）。服务的定义只有 SERVICES 一份，unit / plist 由它生成，不再手写。
 
@@ -23,7 +23,7 @@ SERVICES = {
     "memory-harness-form": (["rhythm", "--form"], "mh rhythm --form：形成循环（form 跑一批 → 休眠）"),
     "memory-harness-tidy": (["rhythm", "--tidy"], "mh rhythm --tidy：整理循环（项目现状、检查、补足迹）"),
 }
-# 只在某台机器上装的（点名才生成）：远端调用的服务端，跑在能跑 DshWeb 的 Linux 上（X2）；监听 QQ 协议端、回复（G7）
+# 只在某台机器上装的（点名才生成）：远端调用的服务端，跑在能跑 DshWeb 的 Linux 上；监听 QQ 协议端、回复
 EXTRA = {"memory-harness-invoke": (["engram", "serve"], "mh engram serve：远端调用，代跑精读的 dsh web"),
          "memory-harness-listen": (["engram", "listen"], "mh engram listen：监听 QQ 协议端，事件原样追加进数据目录（G7）"),
          "memory-harness-reply": (["reply"], "mh reply：在一个群里被叫到时回几句（G7）"),
@@ -67,6 +67,16 @@ def proxy_env(environ=None):
     return {k: environ[k] for k in PROXY_VARS if environ.get(k)}
 
 
+MH_VARS = ("MH_HOME", "MH_INSTANCE", "MH_DB")
+
+
+def mh_env(environ=None):
+    """注册时 shell 里设的数据目录、实例配置、库的位置，换成绝对路径带进服务（用户 2026-12-03：之前要用户自己往服务里补，
+    漏了服务就读默认位置）。没设的不带，服务照默认找。"""
+    environ = os.environ if environ is None else environ
+    return {k: str(Path(environ[k]).expanduser().absolute()) for k in MH_VARS if environ.get(k)}
+
+
 def _account():
     """登录账户真正的家目录。mh 可以跑在另一个 HOME 下（如服务机上用和客户端同路径的 /home/<名>），
     launchd 只认账户家目录里的 LaunchAgents。"""
@@ -84,6 +94,7 @@ def unit(name, python=None, path=None):
         "[Unit]", f"Description={desc}", "",
         "[Service]", f"WorkingDirectory={REPO}",
         f"Environment=PATH={path or path_env()}", "Environment=PYTHONUNBUFFERED=1",
+        *(f'Environment="{k}={v}"' for k, v in mh_env().items()),
         f"ExecStart={' '.join([python or sys.executable, '-m', 'mh', *args])}",
         "Restart=on-failure", f"RestartSec={RESTART_SEC}", "",
         "[Install]", "WantedBy=default.target", ""])
@@ -97,7 +108,7 @@ def plist(name, python=None, path=None):
         "Label": name, "Comment": desc,
         "ProgramArguments": [python or sys.executable, "-m", "mh", *args],
         "WorkingDirectory": str(REPO),
-        "EnvironmentVariables": {"PATH": path or path_env(), "PYTHONUNBUFFERED": "1", STAMP_ENV: "1", **proxy_env(),
+        "EnvironmentVariables": {"PATH": path or path_env(), "PYTHONUNBUFFERED": "1", STAMP_ENV: "1", **proxy_env(), **mh_env(),
                                  **({"HOME": str(Path.home())} if Path.home() != _account() else {})},
         "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": RESTART_SEC,
         "StandardOutPath": log, "StandardErrorPath": log,
@@ -167,6 +178,13 @@ def since(name):
             return None
     out = _run(["systemctl", "--user", "show", name, "-p", "ActiveEnterTimestamp", "--value", "--timestamp=unix"]).strip()
     return int(out[1:]) if re.fullmatch(r"@\d+", out) and int(out[1:]) else None
+
+
+def log_command(name, n=200):
+    """在这台机器上看一个服务最近日志的只读命令（照看的判定拿去跑，不经 shell）：launchd 写文件，systemd 进日志。"""
+    if PLATFORM == "launchd":
+        return f"tail -n {n} {_logs() / f'{name}.log'}"
+    return f"journalctl --user -u {name} -n {n} --no-pager"
 
 
 def lines(name, hours):

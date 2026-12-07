@@ -30,9 +30,14 @@ aliases = []                                     # 另外的称呼：识别与�
 # rough_model = "terra-codex-rough"           # 粗读用的模型；缺省 luna-codex-rough（Luna 够用，Terra 读得更好）
 # deep_model = "sol-codex-deep"                # 精读用的模型；缺省 terra-codex-deep（Terra 够用，Sol 读得更好）；也可以 deepseek-api-deep
 # idle_minutes = {claude = 65, default = 125}  # 会话停多久算告一段落：末轮到这时才采集，随后预览；按来源点名，default 管其余（缺省如左）
+# preview_pool = ["sol62", "sonnet"]          # 预览按额度轮着用的模型；缺省只有 sol62（Codex），加 "sonnet" 要本机能用 claude -p
+# clean_empty_sessions = true                 # 自动删宿主里的空会话文件（没有一轮有最终回答、6 小时没动的主会话；[connect].unplugged 下的不碰）；缺省关
 
 # chatgpt_exports = [{file = "~/exports/conversations-mh.json", cwd = "~/projects/memory-harness"}]
 # 只收显式列出的会话对象数组；cwd 指明内容归属，不按 ChatGPT 项目标签推断。
+
+[self]                                          # self 工作区（rhythm/self）
+# host = "claude"                               # 便签不写 host: 时用哪个宿主醒来；缺省 codex，可以 claude、dsh
 
 [synapse]
 quiet = []                                       # 不当“查不到的词”送的词（手动名单）

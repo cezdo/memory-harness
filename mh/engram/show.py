@@ -1,5 +1,5 @@
 """按读者的方式把新库里的一片历史排出来：一条 Claim 沿 Occurrence 回溯（文本），一段会话从原话到判断（HTML）。只读。
-在 Engram 这一层（重构 A10）：要读各过程的产物，observe 的预览分组经 observe.reads 读。
+在 Engram 这一层（重构）：要读各过程的产物，observe 的预览分组经 observe.reads 读。
 
 回溯回答设计里的六个问题：什么时候、谁、按什么做法、看了什么、因为什么发生、之前有没有发生过同样的事。
 """
@@ -458,7 +458,7 @@ def _observe_html(conn, previews, group_acts, tids):
 
 
 def _correct_html(conn, mine):
-    """申请与纠正：这段会话里每次纠正，申请的理由，被点名的旧 E、核对结论、改正的新 E 并排（C2，2026-10-21）。"""
+    """申请与纠正：这段会话里每次纠正，申请的理由，被点名的旧 E、核对结论、改正的新 E 并排（2026-10-21）。"""
     acts = [a for a in _acts(conn, "a.process='observe' AND a.step='correct'", ()) if mine & set(json.loads(a["window"])["turns"])]
     if not acts:
         return ""

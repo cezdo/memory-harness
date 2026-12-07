@@ -44,7 +44,7 @@ def home(base=None):
     h = Path(base or store.HOME / "claude-self-home")
     h.mkdir(parents=True, exist_ok=True)
     (h / "settings.json").write_text(json.dumps({"autoMemoryEnabled": False, "hooks": hooks()}, ensure_ascii=False, indent=1))
-    mcp = mcp_command(["env", f"PYTHONPATH={REPO}", python(), "-m", "mh.synapse.pull.mcp"])   # 装了 relay 就经常驻服务（X10）
+    mcp = mcp_command(["env", f"PYTHONPATH={REPO}", python(), "-m", "mh.synapse.pull.mcp"])   # 装了 relay 就经常驻服务
     (h / "mcp.json").write_text(json.dumps({"mcpServers": {"mh": {
         "type": "stdio", "command": mcp[0], "args": mcp[1:], "env": {}}}}))
     return h

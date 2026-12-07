@@ -5,7 +5,7 @@
 pruned() 一起认），理由是视角；出处里有用户原话的程序保底留下（同 prune 的规矩）。筛过的 E 记在 act 的 meta.considered，
 一段会话还有没筛过的 E，form 就先不整理它（pending）。
 
-试跑在 tmp/chatgpt-eval/（trial.py、select-v0.2 → 这里的 select-view-v0.1；两段会话 E 留下约四成到一半，陈述总字数降到 1/4–1/6）。
+试跑：select-v0.2 → 这里的 select-view-v0.1；两段会话 E 留下约四成到一半，陈述总字数降到 1/4–1/6）。
 """
 import hashlib
 import json
@@ -72,11 +72,15 @@ def _events(conn, source, session, ctx=None):
 
 def todo(conn, paused=False):
     """要筛的会话：{(来源, 会话): (视角, [还没筛过的 E])}。会话还有轮次没观察完的先不筛（读完再筛一次）。
-    暂停的来源（[engram].pause_sources）不筛；paused=True 时也筛（主会话手动重做那一批时用）。"""
+    暂停的来源（[engram].pause_sources）不筛；paused=True 时也筛（主会话手动重做那一批时用）。
+    关着观察（/no-observe）的、不接 mh 的目录（[connect].unplugged）里的会话一律不筛，paused 也不压过：
+    筛要把{用户}原话和 E 交给模型（用户 2026-12-03：关闭观察的必须不可见）。"""
     from .. import observe
+    from . import switch
     if not instance.VIEWS:
         return {}
     waiting = {(p["source"], p["session"]) for p in observe.progress(conn) if p["state"] in observe.TO_OBSERVE}
+    waiting |= {k for k, v in switch.states(conn).items() if v == "off"} | observe.unplugged_sessions(conn)
     out, ctx = {}, None
     for source, view in instance.VIEWS.items():
         if view not in PROMPTS or source in instance.PAUSE_SOURCES and not paused:

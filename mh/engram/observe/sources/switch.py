@@ -1,5 +1,5 @@
 """开关记录：钩子和 MCP 工具在数据目录写的几份 jsonl，作为一个采集来源收成 turn（2026-10-17，“我”提出，用户同意；
-2026-10-30 起联想开关、yorimichi 也收进来，runbook N3）。这几种表达在宿主的会话文件里没有原话（钩子拦下了命令，
+2026-10-30 起联想开关、yorimichi 也收进来）。这几种表达在宿主的会话文件里没有原话（钩子拦下了命令，
 工具调用只剩参数），记录是唯一的原始记录：
 
 - observe-switch.jsonl：用户的 /no-observe、/do-observe（observe/switch/hook.py 写）；

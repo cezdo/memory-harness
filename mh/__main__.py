@@ -7,8 +7,8 @@ import unicodedata
 from pathlib import Path
 
 if __name__ == "__main__" and sys.argv[1:2] == ["inject"]:
-    from .synapse.hosts import forward     # 本机有转发配置就整个转给 mh 服务机（X7），不返回
-    forward.maybe()
+    from .synapse.hosts import forward     # 本机有转发配置就整个转给 mh 服务机，不返回；不接 mh 的目录不转、不出声
+    forward.maybe(quiet="")
 
 from . import synapse
 
@@ -58,7 +58,7 @@ def _grouped(argv):
 def main():
     if __name__ != "__main__" and sys.argv[1:2] == ["inject"]:   # 装出来的 `mh inject` 不经过模块开头那一下
         from .synapse.hosts import forward
-        forward.maybe([sys.executable, "-m", "mh", *sys.argv[1:]])
+        forward.maybe([sys.executable, "-m", "mh", *sys.argv[1:]], quiet="")
     ap = Parser(prog="mh", description="engram、synapse 可省略：mh check 即 mh engram check，mh evoke 即 mh synapse evoke")
     top = ap.add_subparsers(dest="cmd", required=True)
     eg = top.add_parser("engram", help="写：check 检查不变量与覆盖；"
@@ -234,7 +234,7 @@ def main():
                     raise SystemExit(f"认不出：{t}")
             if not args.model:
                 raise SystemExit("--model：当时主会话的模型")
-            if to == "form":                           # 问题在哪一级（J2）：点名陈述、E 的默认陈述级，会话切错这类才写 --level unit
+            if to == "form":                           # 问题在哪一级：点名陈述、E 的默认陈述级，会话切错这类才写 --level unit
                 if args.level not in (None, "statement", "entry", "attach", "unit"):
                     raise SystemExit("--level：statement、entry、attach 或 unit")
                 inputs["level"] = [args.level or "statement"]
@@ -342,7 +342,12 @@ def main():
             print(pull.roam(conn, args.node, page=args.page, **kw))
     elif args.cmd in ("boot", "standing"):
         from .synapse import push
-        print(push.render(args.cwd, args.host))
+        from .synapse.hosts import forward
+        cwd = os.path.abspath(os.path.expanduser(args.cwd))
+        # 随参数带上会话原目录；转发后进程的工作目录是服务机的检出。
+        forward.maybe([sys.executable, "-m", "mh", "boot", f"--cwd={cwd}", f"--host={args.host}"], cwd=cwd)
+        from .engram.store.instance import unplugged
+        print("这个目录不接 mh（实例配置 [connect].unplugged），没有手记。" if unplugged(cwd) else push.render(cwd, args.host))
     elif args.cmd == "backfill":
         from .engram import store as estore
         from .synapse import track
